@@ -16,8 +16,8 @@ use crate::types::{Color, Piece};
 
 /// Input features: 2 colours (own / enemy) × 6 piece types × 64 squares.
 pub const INPUTS: usize = 768;
-/// Hidden neurons per perspective.
-pub const HIDDEN: usize = 256;
+/// Hidden neurons per perspective, taken from the embedded net's size by build.rs (256 without a net).
+pub const HIDDEN: usize = include!(concat!(env!("OUT_DIR"), "/nnue_hidden.rs"));
 /// Quantisation of the feature transformer (weights and bias) and of the clipped activation.
 pub const QA: i32 = 255;
 /// Quantisation of the output weights.

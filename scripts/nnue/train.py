@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""aqueval's own NNUE trainer: (768 -> 256)x2 -> 1, SCReLU, CPU or CUDA via PyTorch.
+"""aqueval's own NNUE trainer: (768 -> H)x2 -> 1, SCReLU, CPU or CUDA via PyTorch (H = --hidden, default 256).
 
 Writes nets in exactly the layout the engine loads (src/nnue, docs/NNUE.md), which is the
 same layout bullet's quantised.bin has with the SavedFormat listed in docs/NNUE.md, so nets
@@ -25,7 +25,6 @@ from multiprocessing import Pool
 import numpy as np
 
 INPUTS = 768
-HIDDEN = 256
 QA, QB, SCALE = 255, 64, 400
 MAX_PIECES = 32
 PAD = 0xFFFF
@@ -122,8 +121,18 @@ def perspective_features(pieces, stm):
     return us, them
 
 
-def make_model(torch):
+def hidden_of(n_bytes):
+    """Hidden width of a net file of n_bytes, as build.rs reads it (padding to 64 bytes allowed)."""
+    for h in range(16, 1025, 16):
+        b = 2 * (INPUTS * h + h + 2 * h + 1)
+        if n_bytes in (b, -(-b // 64) * 64):
+            return h
+    raise ValueError(f"net of {n_bytes} bytes matches no hidden width")
+
+
+def make_model(torch, hidden=256):
     nn = torch.nn
+    HIDDEN = hidden
 
     class Net(nn.Module):
         def __init__(self):
@@ -190,11 +199,13 @@ def cmd_train(args):
     val_idx, train_idx = np.sort(order[:n_val]), order[n_val:]
     print(f"{n} positions ({len(train_idx)} train, {n_val} validation) on {device}")
 
-    model = make_model(torch).to(device)
+    model = make_model(torch, args.hidden).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     start_epoch = 1
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
+        if ckpt.get("hidden", 256) != args.hidden:
+            sys.exit(f"--resume: checkpoint has hidden {ckpt.get('hidden', 256)}, not --hidden {args.hidden}")
         model.load_state_dict(ckpt["model"])
         opt.load_state_dict(ckpt["opt"])
         start_epoch = ckpt["epoch"] + 1
@@ -240,7 +251,7 @@ def cmd_train(args):
         with torch.no_grad():
             val = np.mean([loss_of(*batch(val_idx[i : i + args.batch])).item() for i in range(0, n_val, args.batch)]) if n_val else float("nan")
         name = os.path.join(args.out, f"epoch{epoch:03d}")
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "epoch": epoch}, name + ".pt")
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "epoch": epoch, "hidden": args.hidden}, name + ".pt")
         export_net(model, name + ".nnue")
         print(f"epoch {epoch}/{args.epochs} lr {lr:.2e} train {total / steps:.6f} val {val:.6f} ({time.time() - t:.0f} s) -> {name}.nnue", flush=True)
 
@@ -248,8 +259,9 @@ def cmd_train(args):
 def cmd_export(args):
     import torch
 
-    model = make_model(torch)
-    model.load_state_dict(torch.load(args.ckpt, map_location="cpu")["model"])
+    ckpt = torch.load(args.ckpt, map_location="cpu")
+    model = make_model(torch, ckpt.get("hidden", 256))  # checkpoints before --hidden are 256 wide
+    model.load_state_dict(ckpt["model"])
     export_net(model, args.out)
     print(f"wrote {args.out}")
 
@@ -265,6 +277,7 @@ def tdiv(a, b):
 
 def cmd_eval(args):
     raw = np.fromfile(args.net, dtype="<i2").astype(np.int64)
+    HIDDEN = hidden_of(2 * len(raw))
     ft_w = raw[: INPUTS * HIDDEN].reshape(INPUTS, HIDDEN)
     ft_b = raw[INPUTS * HIDDEN : INPUTS * HIDDEN + HIDDEN]
     o = INPUTS * HIDDEN + HIDDEN
@@ -305,6 +318,7 @@ def main():
     p.add_argument("--cpu", action="store_true", help="ignore CUDA")
     p.add_argument("--in-memory", action="store_true", help="load the data into RAM (faster)")
     p.add_argument("--resume")
+    p.add_argument("--hidden", type=int, default=256, help="hidden neurons per perspective (multiple of 16, up to 1024)")
     p = sub.add_parser("export")
     p.add_argument("--ckpt", required=True)
     p.add_argument("--out", required=True)

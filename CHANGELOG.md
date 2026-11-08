@@ -6,6 +6,9 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### NNUE width from the net file (bench unchanged, 680520 / 912599)
+- The hidden width is no longer fixed at 256: build.rs reads it off the embedded net's size, and `scripts/nnue/train.py train --hidden H` trains other widths (multiples of 16 up to 1024). Prepares gen-2 with a wider layer; the default gen-1 net stays 256 wide. Details in docs/NNUE.md.
+
 ### Contempt option (bench unchanged, 680520 / 912599)
 - New UCI option `Contempt` (centipawns, −100 to 100, default 0): repetitions, the 50-move rule and stalemate score −Contempt for the side to move at the root instead of 0. Default 0 searches exactly as before.
 - Meant for the Lichess bot, which sets it per game from the rating difference. Not SPRT-tested: in self-play contempt only shifts draws between the two sides.

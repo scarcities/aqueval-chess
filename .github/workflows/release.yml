@@ -33,6 +33,8 @@ jobs:
           dir="aqueval-${GITHUB_REF_NAME}-${{ matrix.name }}"
           mkdir "$dir"
           cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" README.md LICENSE* CHANGELOG.md "$dir"/
+          # CCRL wants the version in the Windows exe name
+          if [ "$RUNNER_OS" = "Windows" ]; then mv "$dir/aqueval.exe" "$dir/aqueval-${GITHUB_REF_NAME#v}.exe"; fi
           if [ "$RUNNER_OS" = "Windows" ]; then 7z a "$dir.zip" "$dir"; else tar czf "$dir.tar.gz" "$dir"; fi
       - uses: actions/upload-artifact@v7
         with:

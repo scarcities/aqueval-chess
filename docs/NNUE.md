@@ -137,7 +137,7 @@ position must give the same eval. If the start position is far off, the stm/ntm 
 aqueval datagen --out data/hce1 --threads 10 --games 600000 --nodes 5000 --seed 1
 ```
 
-- 8–9 random plies from the start position; openings whose first search is beyond ±1000 cp
+- 8–9 random plies from the start position (soft node limit drawn per move from ±30 % around `--nodes`, since gen-2); openings whose first search is beyond ±1000 cp
   are dropped. Each move is searched to 5000 nodes (soft limit: no new iteration after it;
   hard limit 10×).
 - Adjudication: win when |score| ≥ 2000 for the same side over 6 plies; draw after ply 80

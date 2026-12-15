@@ -65,6 +65,9 @@ const DRAW_FROM_PLY: u32 = 80;
 const DRAW_SCORE: i32 = 10;
 const DRAW_PLIES: u32 = 12;
 const MAX_GAME_PLIES: u32 = 400;
+/// Each move's soft node limit is drawn from ±NODE_JITTER_PCT % around the configured one,
+/// so the same position does not always get the same search (more varied games and labels).
+const NODE_JITTER_PCT: u64 = 30;
 
 struct Game {
     /// (FEN, score from White's view)
@@ -103,11 +106,6 @@ fn play_game(rng: &mut SplitMix64, tt: &mut TranspositionTable, cfg: &DatagenCon
     let plies = cfg.random_plies + (rng.next_u64() & 1) as usize;
     let mut board = random_opening(rng, plies)?;
     tt.clear();
-    let limits = SearchLimits {
-        soft_nodes: Some(cfg.soft_nodes),
-        nodes: Some(cfg.soft_nodes * 10),
-        ..Default::default()
-    };
     let stop = AtomicBool::new(false);
     let mut positions = Vec::new();
     let (mut win_streak, mut win_side, mut draw_streak) = (0, Color::White, 0);
@@ -130,6 +128,8 @@ fn play_game(rng: &mut SplitMix64, tt: &mut TranspositionTable, cfg: &DatagenCon
             return Some(Game { positions, result: 0.5 });
         }
 
+        let soft = cfg.soft_nodes * (100 - NODE_JITTER_PCT + rng.next_u64() % (2 * NODE_JITTER_PCT + 1)) / 100;
+        let limits = SearchLimits { soft_nodes: Some(soft), nodes: Some(soft * 10), ..Default::default() };
         stop.store(false, Ordering::Relaxed);
         let res = search(&mut board, &limits, &stop, None, tt);
         let score = res.score;

@@ -6,6 +6,9 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### LMR at cut nodes (bench 326483 → 240761; handcrafted build 582382 → 497765)
+- The search now carries a cut-node flag (nodes expected to fail high); late quiet moves there are reduced one ply more. SPRT 8+0.08: +11.5 ± 8.2 Elo, H1 after 2702 games (2026-12-15).
+
 ### Internal iterative reduction (bench 680520 → 326483; handcrafted build 912599 → 582382)
 - Nodes at depth ≥ 4 without a TT move are searched one ply shallower (not in singular searches). SPRT 8+0.08: +12.2 ± 8.5 Elo, H1 after 2480 games (2026-12-15). Prompted by a CCRL live game where aqueval reached depth ~23.5 against GOOB's ~31.6 at higher nps.
 

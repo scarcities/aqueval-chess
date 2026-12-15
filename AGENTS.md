@@ -41,7 +41,7 @@ Invariants: no floating point in the search or eval (bench = cross-platform chec
   | 2026-10-17 | SF 17, UCI_Elo 2300 | 10+0.1 | 200 | 86.5 (43.3 %) | −47 ± 44 | ~2252 |
 
   NNUE gen-0 rows (gen-0 net, measured just before it became the default build): ~2875; probes 2600: 82.5 %, 2900: 42.5 %, 3190: 17.5 %. 2026-10-23 levels picked from 20-game probes (2600: 47.5 %, 2900: 10 %, 3190: 10 %). 2026-10-19 rows: ~2430. 2026-10-17 rows: after steps 1–4 only (~2150). Rerun: `scripts/elo_gauntlet.sh` with `LEVELS="2300 2600"`.
-- **Bench signature:** 326483 (default build, NNUE gen-1, since IIR 2026-12-15); 582382 with `--no-default-features` (handcrafted eval)
+- **Bench signature:** 240761 (default build, NNUE gen-1, since cut-node LMR 2026-12-15); 497765 with `--no-default-features` (handcrafted eval)
 - **Perft 6 startpos:** see CHANGELOG.md for nps (bulk and non-bulk).
 - **Roadmap:** docs/ROADMAP.md (integration plan). Phase 1 (search, steps 1.0–1.7) done 2026-10-23: all merged except TT buckets (1.2, H0 twice). Phase 2 NNUE gen-0: datagen 2026-10-23 07:48 → 2026-10-24 02:08 (87.3 M positions), training 40 epochs (paused 2026-10-24 09:02 → 2026-10-26 14:53, resumed from the epoch-22 checkpoint after a reboot), SPRT vs HCE H1 2026-10-26. NNUE gen-0 became the default build 2026-10-26 (2.4); next: Phase 3 of docs/ROADMAP.md.
 
@@ -59,7 +59,7 @@ Invariants: no floating point in the search or eval (bench = cross-platform chec
 | TT buckets (4-entry depth/age replacement; 2-entry depth-preferred + always-replace) | Not merged: H0 both (−2.9, +1.9) at 8+0.08 with 16 MB Hash, where the single-slot table rarely fills. Code on `r12-tt`, `r12b-tt`. Retry with longer TC or smaller Hash, or once singular extensions need deep entries to survive. |
 | Double / negative singular extensions | Not merged: bundle −13.4 (H0), double only −14.74 (H0), both on top of singular extensions + multicut with NNUE gen-0. Code on `r33-ext`, `r33b-ext`. Retry with a larger margin or after the history package changes move ordering. |
 | History pruning (quiet moves with butterfly + 2·continuation below −2000·depth / −1000·depth at depth ≤ 4) | Not merged: −3.1 and −15.5, H0 both. Code on `r35-hp`, `r35b-hp`. The looser threshold hurt more; retry only as part of LMR-by-history (3.7), where bad history reduces instead of pruning. |
-| LMR package (3.7: cut nodes, former-PV nodes, history, deeper/shallower re-search, bundled) | Not merged: −1.5, H0 (2026-11-05). Code on `r37-lmr`. Retry the parts singly, ideally after SPSA (Phase 4). History-based reduction alone (/8192): −14.6, H0 (2026-12-15, `r41-lmr-hist`). |
+| LMR package (3.7: cut nodes, former-PV nodes, history, deeper/shallower re-search, bundled) | Not merged: −1.5, H0 (2026-11-05). Code on `r37-lmr`. Retry the parts singly, ideally after SPSA (Phase 4). History-based reduction alone (/8192): −14.6, H0 (2026-12-15, `r41-lmr-hist`). Cut-node reduction alone: +11.5, H1 (2026-12-15, `r42-lmr-cut`, merged). |
 | Capture history (gravity table, bonus/malus on capture cutoffs, added to MVV-LVA) | Not merged: −5.7 (/32) and −5.1 (/8), H0 both times on top of SEE ordering. Code on `q5-caphist`, `q5b-caphist`. Package retry (3.6: SEE threshold shifted by caphist/128, victim + caphist inside good/bad groups, malus on every cutoff): −2.1, H0 (2026-10-30, `r36-caphist`). Retry only for capture pruning in qsearch or after the LMR package. |
 
 ## SPRT log
@@ -128,6 +128,7 @@ Run with `scripts/run_sprt.sh`, one test at a time, fastchess concurrency 10 (2 
 | Time management: movestogo 40 instead of 25 when the GUI sends none, at 20+0.2 (branch `r39-mtg`, vs main v1.1 `e66a227`; reference machine, concurrency 10) | [0, 10] nElo | H0 accepted, 0 time losses | −16.60 ± 12.13 (nElo −28.57 ± 20.84) | 1068 |
 | Internal iterative reduction: one ply less at depth ≥ 4 without a TT move, not in singular searches (branch `r40-iir`, vs main `1ea09fc`; reference machine, concurrency 10) | [0, 10] nElo | H1 accepted | +12.19 ± 8.52 (nElo +19.58 ± 13.67) | 2480 |
 | LMR by history alone: reduction − (butterfly + continuation history)/8192 (branch `r41-lmr-hist`, vs main with IIR `2954b0e`; a first run stopped by the agent's time limit at 642 games, −10.8 ± 17.6, was restarted from zero) | [0, 10] nElo | H0 accepted, 0 time losses | −14.55 ± 11.68 (nElo −24.12 ± 19.32) | 1242 |
+| LMR one ply more at cut nodes (cut-node flag threaded through the search as in `r37-lmr`, nothing else from that package; branch `r42-lmr-cut`, vs main with IIR `2954b0e`; stopped by the agent's 2 h limit at 2620 games, LLR 2.54, and resumed from fastchess's saved state) | [0, 10] nElo | H1 accepted, 0 time losses | +11.45 ± 8.21 (nElo +18.28 ± 13.10) | 2702 |
 
 **Stop rule hit 2026-11-05:** the stop rule applies after three failures in a row, and 3.5, 3.6 and 3.7 (LMR package, H0) failed in a row. The feature queue pauses until after the v1.0 release; then the next steps are decided.
 

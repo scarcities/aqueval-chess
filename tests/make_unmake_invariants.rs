@@ -55,15 +55,15 @@ fn verify_board_internal_invariants(board: &Board, msg_ctx: &str) {
 
     // 4. Piece bitboards disjoint and sum to occupancy
     let mut piece_union = Bitboard::EMPTY;
-    for pt1 in 0..6 {
+    for (pt1, &bb) in board.pieces.iter().enumerate() {
         assert_eq!(
-            piece_union & board.pieces[pt1],
+            piece_union & bb,
             Bitboard::EMPTY,
             "[{}] Piece type bitboard {} overlaps with prior piece bitboards",
             msg_ctx,
             pt1
         );
-        piece_union |= board.pieces[pt1];
+        piece_union |= bb;
     }
     assert_eq!(
         piece_union, occ,

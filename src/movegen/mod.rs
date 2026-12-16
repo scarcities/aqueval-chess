@@ -38,11 +38,7 @@ impl Board {
 
         // Rook / Queen straight attacks
         let straights = self.pieces[PieceType::Rook.index()] | self.pieces[PieceType::Queen.index()];
-        if (get_rook_attacks(sq, occ) & straights & them_occ).is_not_empty() {
-            return true;
-        }
-
-        false
+        (get_rook_attacks(sq, occ) & straights & them_occ).is_not_empty()
     }
 
     #[inline(always)]

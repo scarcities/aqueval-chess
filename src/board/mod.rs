@@ -49,8 +49,8 @@ impl Board {
         let mut pieces = [Bitboard::EMPTY; 6];
         let mut colors = [Bitboard::EMPTY; 2];
 
-        for sq in 0..64 {
-            if let Some(piece) = parsed.piece_at[sq] {
+        for (sq, slot) in parsed.piece_at.iter().enumerate() {
+            if let Some(piece) = slot {
                 pieces[piece.piece_type.index()].set(sq as u8);
                 colors[piece.color.index()].set(sq as u8);
             }
@@ -138,8 +138,8 @@ impl Board {
 
     pub fn calculate_zobrist(&self) -> u64 {
         let mut hash = 0u64;
-        for sq in 0..64 {
-            if let Some(piece) = self.piece_at[sq] {
+        for (sq, slot) in self.piece_at.iter().enumerate() {
+            if let Some(piece) = slot {
                 hash ^= piece_key(piece.color, piece.piece_type, sq as u8);
             }
         }

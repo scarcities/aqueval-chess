@@ -77,7 +77,7 @@ The node count printed by `bench` is the bench signature: it is the same on ever
 - **Search:** principal variation search with iterative deepening, aspiration windows, a transposition table and quiescence search with SEE. Pruning and reductions: null move, reverse futility, futility, late move and SEE pruning, late move reductions. Check and singular extensions with multicut. Move ordering by killers, counter moves, butterfly and continuation history; pawn correction history for the static eval.
 - **Evaluation:** embedded NNUE network by default; handcrafted evaluation remains available.
 - **UCI:** supports standard engine communication, position setup, search commands, and runtime options.
-- **Validation:** Rust regression tests, perft suites, and an independent UCI test harness. Every search and evaluation feature after the first working search was tested by SPRT with fastchess before merging; failed tests are logged too ([AGENTS.md](AGENTS.md)).
+- **Validation:** Rust regression tests, perft suites, and an independent UCI test harness. Every search and evaluation feature after the first working search was tested by SPRT with fastchess before merging; failed tests are logged too.
 
 ## NNUE
 
@@ -114,7 +114,6 @@ The perft harness uses Python's standard library and tests the compiled engine t
 ## Documentation
 
 ```text
-AGENTS.md              architecture, process rules, SPRT log
 TASKS.md               open tasks
 CHANGELOG.md           changes and benchmark history
 docs/NNUE.md           network format, inference, training

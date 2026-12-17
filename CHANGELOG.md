@@ -6,6 +6,9 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Quiescence: evasions in check, corrected stand pat, queen promotions, TT (bench 408129 → 411887; handcrafted build 497765 → 618170)
+- In check the quiescence search no longer stands pat: it searches every evasion and scores mate when there is none. The stand pat gets the pawn-structure correction, quiet queen promotions count as noisy moves, and the TT is probed and written at depth 0 (TT move first; a depth-0 entry never evicts a deeper one of the current search). SPRT 8+0.08: +16.6 ± 10.6 Elo, H1 after 1744 games (2026-12-17). Without the TT part the change was neutral (+1.5 ± 9.5 after 2100 games, stopped).
+
 ### gen-2 net (bench 240761 → 408129; handcrafted build unchanged, 497765)
 - New default net `nets/aqueval-gen2-047f7f23.nnue`, same architecture (768→256)x2→1 SCReLU, trained 40 epochs on 116.5 M positions from gen-1 self-play datagen (node jitter ±30 %). SPRT 8+0.08: +32.0 ± 15.6 Elo, H1 after 860 games (2026-12-17).
 

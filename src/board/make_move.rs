@@ -1,6 +1,7 @@
 use crate::board::Board;
 use crate::board::fen::{BLACK_OO, BLACK_OOO, WHITE_OO, WHITE_OOO};
 use crate::board::zobrist::{castling_key, ep_key, piece_key, side_key};
+use crate::movegen::attacks::get_pawn_attacks;
 use crate::movegen::types::Move;
 use crate::types::{Color, Piece, PieceType};
 
@@ -108,8 +109,12 @@ impl Board {
         }
         if m.is_double_push() {
             let ep_sq = if us == Color::White { from + 8 } else { from - 8 };
-            self.ep_square = Some(ep_sq);
-            hash ^= ep_key(ep_sq & 7);
+            // Only when a pawn can take: otherwise the square changes nothing but the hash.
+            let takers = get_pawn_attacks(us, ep_sq) & self.pieces[PieceType::Pawn.index()] & self.colors[them.index()];
+            if takers.is_not_empty() {
+                self.ep_square = Some(ep_sq);
+                hash ^= ep_key(ep_sq & 7);
+            }
         }
 
         // 7. Update clocks

@@ -25,7 +25,8 @@ use crate::board::Board;
 use crate::movegen::types::MoveList;
 use crate::search::tt::TranspositionTable;
 use crate::search::{search, SearchLimits, MATE_THRESHOLD};
-use crate::types::{Color, PieceType};
+use crate::search::insufficient_material;
+use crate::types::Color;
 
 #[derive(Clone, Debug)]
 pub struct DatagenConfig {
@@ -56,13 +57,14 @@ impl Default for DatagenConfig {
 }
 
 /// Openings whose first search is beyond this are discarded as unbalanced.
-const MAX_OPENING_SCORE: i32 = 1000;
+const MAX_OPENING_SCORE: i32 = 400;
 /// Adjudicate a win when the score stays beyond ±WIN_SCORE for the same side this many plies.
 const WIN_SCORE: i32 = 2000;
 const WIN_PLIES: u32 = 6;
 /// Adjudicate a draw after DRAW_FROM_PLY when |score| ≤ DRAW_SCORE for DRAW_PLIES plies.
 const DRAW_FROM_PLY: u32 = 80;
-const DRAW_SCORE: i32 = 10;
+// 20, not 10: the net scores dead draws at up to ~15 cp for the side to move (tempo).
+const DRAW_SCORE: i32 = 20;
 const DRAW_PLIES: u32 = 12;
 const MAX_GAME_PLIES: u32 = 400;
 /// Each move's soft node limit is drawn from ±NODE_JITTER_PCT % around the configured one,
@@ -74,15 +76,6 @@ struct Game {
     positions: Vec<(String, i32)>,
     /// 1.0 White won, 0.5 draw, 0.0 Black won.
     result: f32,
-}
-
-/// No side can mate: kings only, or kings plus a single minor piece.
-fn insufficient_material(board: &Board) -> bool {
-    let heavy = board.pieces[PieceType::Pawn.index()]
-        | board.pieces[PieceType::Rook.index()]
-        | board.pieces[PieceType::Queen.index()];
-    let minors = board.pieces[PieceType::Knight.index()] | board.pieces[PieceType::Bishop.index()];
-    heavy.is_empty() && minors.count() <= 1
 }
 
 /// Plays random opening moves; None if the game ended during them.
@@ -178,6 +171,8 @@ fn worker(id: usize, games: u64, cfg: &DatagenConfig, done_games: &AtomicU64, do
         for (fen, score) in &game.positions {
             writeln!(out, "{fen} | {score} | {:.1}", game.result)?;
         }
+        // Whole games on disk: a killed run leaves no half-written line.
+        out.flush()?;
         played += 1;
         done_games.fetch_add(1, Ordering::Relaxed);
         done_positions.fetch_add(game.positions.len() as u64, Ordering::Relaxed);

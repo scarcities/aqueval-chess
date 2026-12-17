@@ -332,15 +332,8 @@ fn alpha_beta(
         depth += 1;
     }
 
-    if depth == 0 {
-        return quiescence(board, ply, alpha, beta, ctx);
-    }
-    // Extensions can lengthen lines; the ply tables end at MAX_PLY.
-    if ply >= MAX_PLY - 1 {
-        return ctx.eval.evaluate(board);
-    }
-
-    // 50-move rule, or a repetition: once inside the search path, threefold before the root.
+    // 50-move rule, a repetition (once inside the search path, threefold before the root) or
+    // no mating material; checked before qsearch too, which does not look for draws.
     // A checkmate given by the 100th half-move still counts as mate.
     if board.halfmove_clock >= 100 && in_check {
         let mut moves = MoveList::new();
@@ -349,8 +342,16 @@ fn alpha_beta(
             return -MATE_SCORE + ply as i32;
         }
     }
-    if board.halfmove_clock >= 100 || is_search_repetition(board, ctx.root_history) {
+    if board.halfmove_clock >= 100 || is_search_repetition(board, ctx.root_history) || insufficient_material(board) {
         return draw_score(ply, ctx);
+    }
+
+    if depth == 0 {
+        return quiescence(board, ply, alpha, beta, ctx);
+    }
+    // Extensions can lengthen lines; the ply tables end at MAX_PLY.
+    if ply >= MAX_PLY - 1 {
+        return ctx.eval.evaluate(board);
     }
 
     let key = board.zobrist_hash();
@@ -408,6 +409,7 @@ fn alpha_beta(
         && !ctx.heur.null_at[ply - 1]
         && has_non_pawn_material(board)
         && static_eval >= beta
+        && beta > -MATE_THRESHOLD
     {
         let r = 3 + depth / 4;
         board.make_null_move();
@@ -590,15 +592,26 @@ fn pvs_child(
         return -alpha_beta(board, depth, ply, -beta, -alpha, beta - alpha == 1 && !cut_node, ctx);
     };
     let mut score = -alpha_beta(board, depth - reduction, ply, -alpha - 1, -alpha, reduction > 0 || !cut_node, ctx);
+    // After a stop the score is meaningless: no re-search (the caller discards it).
+    let stopped = |ctx: &SearchContext| ctx.stop_flag.load(Ordering::Relaxed);
     // A reduced move that beats alpha is re-searched at full depth first.
-    if score > alpha && reduction > 0 {
+    if score > alpha && reduction > 0 && !stopped(ctx) {
         score = -alpha_beta(board, depth, ply, -alpha - 1, -alpha, !cut_node, ctx);
     }
-    if score > alpha && score < beta {
+    if score > alpha && score < beta && !stopped(ctx) {
         -alpha_beta(board, depth, ply, -beta, -alpha, false, ctx)
     } else {
         score
     }
+}
+
+/// No side can mate: kings only, or kings plus a single minor piece.
+pub(crate) fn insufficient_material(board: &Board) -> bool {
+    let heavy = board.pieces[PieceType::Pawn.index()]
+        | board.pieces[PieceType::Rook.index()]
+        | board.pieces[PieceType::Queen.index()];
+    let minors = board.pieces[PieceType::Knight.index()] | board.pieces[PieceType::Bishop.index()];
+    heavy.is_empty() && minors.count() <= 1
 }
 
 fn has_non_pawn_material(board: &Board) -> bool {
@@ -691,6 +704,10 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
 
     let mut moves = MoveList::new();
     board.generate_legal_moves(&mut moves);
+    // Stalemate (mate is the -MATE_SCORE best score above, with no evasion to raise it).
+    if moves.is_empty() && !in_check {
+        return draw_score(ply, ctx);
+    }
     // Noisy moves: captures and queen promotions; in check, every evasion.
     let noisy = |m: &Move| m.is_capture() || m.promotion_piece() == Some(PieceType::Queen);
     let order = |m: &Move| match () {
@@ -852,6 +869,9 @@ pub fn search(
             (-32000, 32000)
         };
         let mut fail_highs = 0;
+        // The last move that failed high in this iteration: better than last iteration's best,
+        // so it is kept if time runs out during its re-search.
+        let mut fail_high: Option<(Move, i32)> = None;
 
         // Order root moves: place current best_move first, then captures
         candidate_moves.sort_by_key(|&m| std::cmp::Reverse(heur.order_key(board, m, best_move, Move::NULL, 0)));
@@ -875,8 +895,9 @@ pub fn search(
             let mut depth_best_move = candidate_moves[0];
             let mut depth_best_score = -32000;
 
+            // Children only write eval_at from ply 1 on, so the root's entry is set once.
+            ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
             for (i, &m) in candidate_moves.iter().enumerate() {
-                ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
                 ctx.heur.record(board, 0, m);
                 let undo = ctx.eval.make_move(board, m);
                 let score = pvs_child(board, search_depth - 1, 1, alpha, beta_w, (i > 0).then_some(0), false, &mut ctx);
@@ -906,7 +927,9 @@ pub fn search(
                 beta_w = (alpha_w + beta_w) / 2;
                 alpha_w = (depth_best_score - delta).max(-32000);
                 fail_highs = 0;
+                fail_high = None;
             } else if depth_best_score >= beta_w && beta_w < 32000 {
+                fail_high = Some((depth_best_move, depth_best_score));
                 beta_w = (depth_best_score + delta).min(32000);
                 fail_highs = (fail_highs + 1).min(2);
                 // Search the move that failed high first next time.
@@ -920,9 +943,10 @@ pub fn search(
 
         if stop_flag.load(Ordering::Relaxed) {
             // Keep a move from the aborted iteration once it beat the window.
-            if usable && depth_best_score > -32000 {
-                best_move = depth_best_move;
-                best_score = depth_best_score;
+            let kept = if usable && depth_best_score > -32000 { Some((depth_best_move, depth_best_score)) } else { fail_high };
+            if let Some((m, score)) = kept {
+                best_move = m;
+                best_score = score;
                 // The GUI expects bestmove to start the last reported PV.
                 report(info_callback, current_depth, best_score, best_move, &stats);
             }

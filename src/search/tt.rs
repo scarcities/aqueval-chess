@@ -75,11 +75,12 @@ impl TranspositionTable {
     pub fn store(&mut self, key: u64, mv: Move, score: i32, depth: i32, bound: Bound, ply: usize) {
         let idx = self.index(key);
         let old = self.entries[idx];
-        // Keep a deeper entry of the same search unless the new one is exact.
+        // Keep a deeper entry of the same search unless the new one is exact (from the main
+        // search: a qsearch score is no substitute for a deep one, exact or not).
         // A qsearch entry (depth 0) never evicts another position's main-search entry of this search.
         let shallow_evicts_deep = depth == 0 && old.key != key && old.age == self.age && old.depth > 0;
         if !shallow_evicts_deep
-            && (old.key != key || old.age != self.age || depth >= old.depth as i32 || bound == Bound::Exact)
+            && (old.key != key || old.age != self.age || depth >= old.depth as i32 || (bound == Bound::Exact && depth > 0))
         {
             self.entries[idx] = TtEntry {
                 key,
@@ -137,5 +138,17 @@ mod tests {
         assert!(tt.probe(43, 0).is_none());
         tt.clear();
         assert!(tt.probe(42, 0).is_none());
+    }
+
+    #[test]
+    fn test_qsearch_exact_keeps_deep_entry() {
+        let mut tt = TranspositionTable::new(1);
+        let m = Move::new(12, 28, Move::DOUBLE_PAWN_PUSH);
+        tt.store(42, m, 50, 9, Bound::Lower, 0);
+        tt.store(42, Move::NULL, 10, 0, Bound::Exact, 0);
+        assert_eq!(tt.probe(42, 0).unwrap().depth, 9);
+        // An exact main-search score still replaces it.
+        tt.store(42, m, 20, 3, Bound::Exact, 0);
+        assert_eq!(tt.probe(42, 0).unwrap().depth, 3);
     }
 }

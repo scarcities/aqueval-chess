@@ -6,6 +6,9 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### gen-2 net (bench 240761 → 408129; handcrafted build unchanged, 497765)
+- New default net `nets/aqueval-gen2-047f7f23.nnue`, same architecture (768→256)x2→1 SCReLU, trained 40 epochs on 116.5 M positions from gen-1 self-play datagen (node jitter ±30 %). SPRT 8+0.08: +32.0 ± 15.6 Elo, H1 after 860 games (2026-12-17).
+
 ### LMR at cut nodes (bench 326483 → 240761; handcrafted build 582382 → 497765)
 - The search now carries a cut-node flag (nodes expected to fail high); late quiet moves there are reduced one ply more. SPRT 8+0.08: +11.5 ± 8.2 Elo, H1 after 2702 games (2026-12-15).
 

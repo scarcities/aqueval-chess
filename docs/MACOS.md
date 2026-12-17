@@ -21,7 +21,7 @@ git clone https://github.com/scarcities/aqueval-chess
 cd aqueval-chess
 ```
 
-The net `nets/aqueval-gen1-7ae6f8c0.nnue` is part of the repository and is embedded at build time.
+The net `nets/aqueval-gen2-047f7f23.nnue` is part of the repository and is embedded at build time.
 
 ## 3. Run the tests
 
@@ -51,7 +51,7 @@ cargo build --release --no-default-features
 ## If the bench differs
 
 - Check that you are on the commit you expect (`git log -1`) and that CHANGELOG.md names
-  `aqueval-gen1-7ae6f8c0.nnue` as the current net.
+  `aqueval-gen2-047f7f23.nnue` as the current net.
 - If the NNUE bench differs but the handcrafted bench matches, the NNUE scalar path differs
   from the AVX2 path: report both numbers.
 - If both differ, something platform-dependent reached the search. It should not: the search

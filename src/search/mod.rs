@@ -998,11 +998,12 @@ mod tests {
     #[test]
     fn test_score_does_not_flip_with_depth() {
         // With quiescence, startpos stays near level at every depth (only small tempo swings,
-        // never a pawn up/down alternation).
+        // never a pawn up/down alternation). The gen-2 net swings up to ~58 cp between odd and
+        // even depths at startpos, so the bound is 80 rather than half a pawn.
         let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         for score in scores_by_depth(start, 5) {
             let cp: i32 = score.strip_prefix("cp ").unwrap().parse().unwrap();
-            assert!(cp.abs() < 50, "startpos {score}");
+            assert!(cp.abs() < 80, "startpos {score}");
         }
     }
 

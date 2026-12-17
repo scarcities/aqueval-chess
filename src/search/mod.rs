@@ -868,7 +868,7 @@ pub fn search(
             let mut depth_best_score = -32000;
 
             for (i, &m) in candidate_moves.iter().enumerate() {
-                ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) };
+                ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
                 ctx.heur.record(board, 0, m);
                 let undo = ctx.eval.make_move(board, m);
                 let score = pvs_child(board, search_depth - 1, 1, alpha, beta_w, (i > 0).then_some(0), false, &mut ctx);

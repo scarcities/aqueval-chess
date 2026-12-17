@@ -20,15 +20,18 @@ fn attackers_to(board: &Board, sq: u8, occ: Bitboard) -> Bitboard {
 
 /// Static exchange evaluation: does `m` win at least `threshold` centipawns once all
 /// captures on the target square are played out, least valuable attacker first?
-/// shortcut: castling, en passant and promotions count as SEE 0 and pins are ignored; refine if SEE pruning needs it.
+/// shortcut: castling and promotions count as SEE 0 and pins are ignored; refine if SEE pruning needs it.
 pub fn see_ge(board: &Board, m: Move, threshold: i32) -> bool {
-    if m.is_castle() || m.is_en_passant() || m.is_promotion() {
+    if m.is_castle() || m.is_promotion() {
         return 0 >= threshold;
     }
     let (from, to) = (m.from_sq(), m.to_sq());
     let value_on = |sq: u8| board.piece_at(sq).map_or(0, |p| piece_value(p.piece_type));
+    // En passant takes the pawn beside the target square, not a piece on it.
+    let ep_victim = m.is_en_passant().then(|| if board.side_to_move == Color::White { to - 8 } else { to + 8 });
+    let victim_value = if ep_victim.is_some() { piece_value(PieceType::Pawn) } else { value_on(to) };
 
-    let mut swap = value_on(to) - threshold;
+    let mut swap = victim_value - threshold;
     if swap < 0 {
         return false;
     }
@@ -39,7 +42,8 @@ pub fn see_ge(board: &Board, m: Move, threshold: i32) -> bool {
 
     let diag = board.pieces[PieceType::Bishop.index()] | board.pieces[PieceType::Queen.index()];
     let straight = board.pieces[PieceType::Rook.index()] | board.pieces[PieceType::Queen.index()];
-    let mut occ = board.occupied() ^ Bitboard::from_sq(from) ^ Bitboard::from_sq(to);
+    // Remove the mover and its victim (on `to`, or beside it for en passant, where `to` is empty).
+    let mut occ = board.occupied() ^ Bitboard::from_sq(from) ^ Bitboard::from_sq(ep_victim.unwrap_or(to));
     let mut attackers = attackers_to(board, to, occ);
     let mut stm = board.side_to_move;
     let mut res = true;
@@ -107,5 +111,11 @@ mod tests {
         // X-ray: rook takes pawn, defended by rook, backed by our second rook: wins a pawn.
         let xray = "3r3k/3p4/8/8/8/8/3R4/3RK3 w - - 0 1";
         assert!(see(xray, "d2d7", 100));
+        // En passant wins the pawn beside the target square; here it is defended by a pawn.
+        let ep = "4k3/8/8/2p1pP2/8/8/8/4K3 w - e6 0 1";
+        assert!(see(ep, "f5e6", 100));
+        let ep_defended = "4k3/3p4/8/4pP2/8/8/8/4K3 w - e6 0 1";
+        assert!(see(ep_defended, "f5e6", 0));
+        assert!(!see(ep_defended, "f5e6", 1));
     }
 }

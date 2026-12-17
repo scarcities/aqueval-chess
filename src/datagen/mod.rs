@@ -161,7 +161,7 @@ fn worker(id: usize, games: u64, cfg: &DatagenConfig, done_games: &AtomicU64, do
     let path = cfg.out_dir.join(format!("data_s{}_t{}.txt", cfg.seed, id));
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
     let mut out = BufWriter::new(file);
-    let mut rng = SplitMix64::new(cfg.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (id as u64 + 1));
+    let mut rng = worker_rng(cfg.seed, id);
     let mut tt = TranspositionTable::new(cfg.hash_mb);
     let mut played = 0;
     while played < games {
@@ -230,8 +230,31 @@ pub fn run(cfg: &DatagenConfig) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Random stream of worker `id` for run `seed`. SplitMix64 only adds a constant per step, so
+/// starting states on that lattice (as seed·constant ^ id was) give the same stream shifted by
+/// a few steps: runs with neighbouring seeds then replayed each other's games (gen-2: ~30 % of
+/// positions duplicated). Hashing seed and id gives unrelated 64-bit starting states.
+fn worker_rng(seed: u64, id: usize) -> SplitMix64 {
+    let mixed = SplitMix64::new(seed).next_u64();
+    SplitMix64::new(SplitMix64::new(mixed ^ id as u64).next_u64())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worker_streams_do_not_overlap() {
+        // Neighbouring seeds and threads, as the gen-2 runs used: no value may appear in two streams.
+        let mut seen = std::collections::HashSet::new();
+        for seed in 20261216..20261220 {
+            for id in 0..10 {
+                let mut rng = super::worker_rng(seed, id);
+                for _ in 0..2000 {
+                    assert!(seen.insert(rng.next_u64()), "streams of seed {seed} overlap (thread {id})");
+                }
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

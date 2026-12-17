@@ -333,7 +333,7 @@ fn alpha_beta(
     }
 
     if depth == 0 {
-        return quiescence(board, alpha, beta, ctx);
+        return quiescence(board, ply, alpha, beta, ctx);
     }
     // Extensions can lengthen lines; the ply tables end at MAX_PLY.
     if ply >= MAX_PLY - 1 {
@@ -638,31 +638,45 @@ fn mvv_lva(board: &Board, m: Move) -> i32 {
 
 /// Captures-only search at the horizon so the score does not depend on who made the
 /// last capture (otherwise odd and even depths flip between winning and losing material).
-fn quiescence(board: &mut Board, mut alpha: i32, beta: i32, ctx: &mut SearchContext) -> i32 {
+/// In check there is no stand pat: every evasion is searched, and no evasion is mate.
+fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mut SearchContext) -> i32 {
     ctx.stats.nodes += 1;
     if (ctx.stats.nodes & 1023) == 0 && should_stop(ctx) {
         return 0;
     }
-
-    let stand_pat = ctx.eval.evaluate(board);
-    if stand_pat >= beta {
-        return stand_pat;
+    let in_check = board.is_in_check();
+    if ply >= MAX_PLY - 1 {
+        return if in_check { 0 } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
     }
-    alpha = alpha.max(stand_pat);
-    let mut best_score = stand_pat;
+
+    let mut best_score = -MATE_SCORE + ply as i32;
+    if !in_check {
+        let stand_pat = ctx.eval.evaluate(board) + ctx.heur.correction(board);
+        if stand_pat >= beta {
+            return stand_pat;
+        }
+        alpha = alpha.max(stand_pat);
+        best_score = stand_pat;
+    }
 
     let mut moves = MoveList::new();
     board.generate_legal_moves(&mut moves);
-    let captures = &mut moves.moves[..moves.count];
-    captures.sort_unstable_by_key(|&m| std::cmp::Reverse(if m.is_capture() { mvv_lva(board, m) } else { i32::MIN }));
+    // Noisy moves: captures and queen promotions; in check, every evasion.
+    let noisy = |m: &Move| m.is_capture() || m.promotion_piece() == Some(PieceType::Queen);
+    let key = |m: &Move| if noisy(m) { mvv_lva(board, *m) + if m.is_capture() { 0 } else { 1000 } } else { i32::MIN };
+    let list = &mut moves.moves[..moves.count];
+    list.sort_unstable_by_key(|m| std::cmp::Reverse(key(m)));
 
-    for &m in captures.iter().take_while(|m| m.is_capture()) {
-        // Captures that lose material cannot raise a stand-pat score.
-        if !see_ge(board, m, 0) {
+    for &m in list.iter() {
+        if !in_check && !noisy(&m) {
+            break;
+        }
+        // Moves that lose material cannot raise a stand-pat score.
+        if !in_check && !see_ge(board, m, 0) {
             continue;
         }
         let undo = ctx.eval.make_move(board, m);
-        let score = -quiescence(board, -beta, -alpha, ctx);
+        let score = -quiescence(board, ply + 1, -beta, -alpha, ctx);
         ctx.eval.unmake_move(board, m, &undo);
 
         if ctx.stop_flag.load(Ordering::Relaxed) {

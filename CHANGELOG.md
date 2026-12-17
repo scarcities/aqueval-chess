@@ -6,6 +6,9 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### TT buckets (bench 411887 → 411964; handcrafted build 618170 → 643563)
+- The transposition table stores two entries per 32-byte bucket: slot 0 keeps the deeper entry (replaced by a new search or an entry at least as deep), slot 1 always takes the rest, so qsearch and shallow entries no longer push out deep ones. SPRT 8+0.08 with Hash 2 MB (so the table fills up): +10.7 ± 7.9 Elo, H1 after 3056 games (2026-12-17). The gain at larger hash sizes is not measured.
+
 ### Data generation and trainer fixes (bench unchanged, 411887 / 618170)
 - Datagen draws the soft node limit per move from ±30 % around `--nodes` (was used for the gen-2 data but had stayed on a side branch).
 - The trainer validates on 20 contiguous blocks of whole games instead of a random position split. The old split put positions of training games into the validation set, so validation loss could not show overfitting (it hid an 8-king-bucket net that was 77 Elo weaker).

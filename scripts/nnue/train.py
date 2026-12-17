@@ -194,9 +194,16 @@ def cmd_train(args):
     pieces, stm, score, result = (load(n) for n in ("pieces", "stm", "score", "result"))
     n = len(stm)
     rng = np.random.default_rng(args.seed)
-    order = rng.permutation(n)
     n_val = min(n // 200, 200_000)
-    val_idx, train_idx = np.sort(order[:n_val]), order[n_val:]
+    # Validation = 20 contiguous blocks spread over the data. Positions of one game are stored
+    # next to each other, so a random split would validate on games the net trained on.
+    block = n_val // 20
+    starts = (np.arange(20) * (n // 20)) if block else np.array([], dtype=np.int64)
+    val_mask = np.zeros(n, dtype=bool)
+    for st in starts:
+        val_mask[st : st + block] = True
+    val_idx, train_idx = np.flatnonzero(val_mask), np.flatnonzero(~val_mask)
+    n_val = len(val_idx)
     print(f"{n} positions ({len(train_idx)} train, {n_val} validation) on {device}")
 
     model = make_model(torch, args.hidden).to(device)

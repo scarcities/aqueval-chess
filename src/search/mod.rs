@@ -341,6 +341,14 @@ fn alpha_beta(
     }
 
     // 50-move rule, or a repetition: once inside the search path, threefold before the root.
+    // A checkmate given by the 100th half-move still counts as mate.
+    if board.halfmove_clock >= 100 && in_check {
+        let mut moves = MoveList::new();
+        board.generate_legal_moves(&mut moves);
+        if moves.is_empty() {
+            return -MATE_SCORE + ply as i32;
+        }
+    }
     if board.halfmove_clock >= 100 || is_search_repetition(board, ctx.root_history) {
         return draw_score(ply, ctx);
     }
@@ -1051,6 +1059,13 @@ mod tests {
             let cp: i32 = score.strip_prefix("cp ").unwrap().parse().unwrap();
             assert!(cp.abs() < 80, "startpos {score}");
         }
+    }
+
+    #[test]
+    fn test_mate_on_the_hundredth_half_move_is_mate() {
+        // Qf8# makes the half-move clock 100: still mate, not a 50-move draw.
+        let scores = scores_by_depth("7k/8/6K1/8/8/8/8/5Q2 w - - 99 120", 3);
+        assert_eq!(scores.last().unwrap(), "mate 1");
     }
 
     #[test]

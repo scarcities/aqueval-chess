@@ -159,7 +159,11 @@ fn play_game(rng: &mut SplitMix64, tt: &mut TranspositionTable, cfg: &DatagenCon
 
 fn worker(id: usize, games: u64, cfg: &DatagenConfig, done_games: &AtomicU64, done_positions: &AtomicU64) -> std::io::Result<()> {
     let path = cfg.out_dir.join(format!("data_s{}_t{}.txt", cfg.seed, id));
-    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    // Never append: a rerun with the same seed replays the same games (duplicates). A new run
+    // needs a new seed or output directory.
+    let file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
+        std::io::Error::new(e.kind(), format!("{}: {e} (use a new --seed or output directory)", path.display()))
+    })?;
     let mut out = BufWriter::new(file);
     let mut rng = worker_rng(cfg.seed, id);
     let mut tt = TranspositionTable::new(cfg.hash_mb);

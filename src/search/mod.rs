@@ -333,7 +333,9 @@ fn alpha_beta(
     }
 
     // 50-move rule, a repetition (once inside the search path, threefold before the root) or
-    // no mating material; checked before qsearch too, which does not look for draws.
+    // no mating material; checked before qsearch too. Inside qsearch only material is checked:
+    // one side plays only captures there, so no position repeats, and a quiet evasion crossing
+    // the 50-move limit is accepted as rare.
     // A checkmate given by the 100th half-move still counts as mate.
     if board.halfmove_clock >= 100 && in_check {
         let mut moves = MoveList::new();

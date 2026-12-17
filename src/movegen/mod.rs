@@ -11,6 +11,32 @@ use crate::movegen::types::{Move, MoveList};
 use crate::types::{Bitboard, Color, PieceType};
 
 impl Board {
+    /// Whether the side to move can legally take en passant on `ep`: some pawn beside the
+    /// double-pushed one takes without leaving its king in check. Only then is `ep` part of the
+    /// position (hash, repetitions).
+    pub(crate) fn has_legal_ep(&self, ep: u8) -> bool {
+        let us = self.side_to_move;
+        let them = !us;
+        let victim = if us == Color::White { ep - 8 } else { ep + 8 };
+        let ksq = self.king_square(us);
+        let them_occ = self.colors[them.index()];
+        let pawns = self.pieces[PieceType::Pawn.index()];
+        // A knight check, or a pawn check by another pawn, is not answered by the capture.
+        let other_pawn_checks = get_pawn_attacks(us, ksq) & pawns & them_occ & !Bitboard(1u64 << victim);
+        let knight_checks = get_knight_attacks(ksq) & self.pieces[PieceType::Knight.index()] & them_occ;
+        if (other_pawn_checks | knight_checks).is_not_empty() {
+            return false;
+        }
+        let queens = self.pieces[PieceType::Queen.index()];
+        let straights = (self.pieces[PieceType::Rook.index()] | queens) & them_occ;
+        let diags = (self.pieces[PieceType::Bishop.index()] | queens) & them_occ;
+        let takers = get_pawn_attacks(them, ep) & pawns & self.colors[us.index()];
+        takers.into_iter().any(|from| {
+            let occ = Bitboard((self.occupied().0 ^ (1u64 << from) ^ (1u64 << victim)) | (1u64 << ep));
+            (get_rook_attacks(ksq, occ) & straights).is_empty() && (get_bishop_attacks(ksq, occ) & diags).is_empty()
+        })
+    }
+
     pub fn is_square_attacked_by(&self, sq: u8, by: Color, occ: Bitboard) -> bool {
         let them_occ = self.colors[by.index()];
 

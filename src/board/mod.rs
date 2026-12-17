@@ -73,6 +73,7 @@ impl Board {
         if board.is_square_attacked_by(board.king_square(them), board.side_to_move, board.occupied()) {
             return Err(ParseFenError::InvalidPiecePlacement);
         }
+        board.ep_square = board.ep_square.filter(|&ep| board.has_legal_ep(ep));
         board.zobrist_hash = board.calculate_zobrist();
         Ok(board)
     }

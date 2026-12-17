@@ -27,9 +27,16 @@ const EMPTY: TtEntry = TtEntry {
     age: 0,
 };
 
-/// Single-slot transposition table, allocated once per `Hash` setting (never in the search).
+const BUCKET: usize = 2;
+
+/// Two entries per 32-byte bucket: slot 0 keeps the deeper entry, slot 1 is always replaced.
+#[derive(Clone, Copy)]
+#[repr(C, align(32))]
+struct Bucket([TtEntry; BUCKET]);
+
+/// Bucketed transposition table, allocated once per `Hash` setting (never in the search).
 pub struct TranspositionTable {
-    entries: Vec<TtEntry>,
+    buckets: Vec<Bucket>,
     age: u8,
     /// Move-ordering and correction tables of the last search, kept with the TT so they live
     /// exactly as long as one game's hash (cleared by `clear`, fresh per datagen game and bench).
@@ -38,16 +45,16 @@ pub struct TranspositionTable {
 
 impl TranspositionTable {
     pub fn new(mb: usize) -> Self {
-        let len = (mb.max(1) * 1024 * 1024 / std::mem::size_of::<TtEntry>()).max(1);
+        let len = (mb.max(1) * 1024 * 1024 / std::mem::size_of::<Bucket>()).max(1);
         Self {
-            entries: vec![EMPTY; len],
+            buckets: vec![Bucket([EMPTY; BUCKET]); len],
             age: 0,
             heur: None,
         }
     }
 
     pub fn clear(&mut self) {
-        self.entries.fill(EMPTY);
+        self.buckets.fill(Bucket([EMPTY; BUCKET]));
         self.age = 0;
         self.heur = None;
     }
@@ -59,44 +66,51 @@ impl TranspositionTable {
 
     #[inline(always)]
     fn index(&self, key: u64) -> usize {
-        ((key as u128 * self.entries.len() as u128) >> 64) as usize
+        ((key as u128 * self.buckets.len() as u128) >> 64) as usize
     }
 
     #[inline(always)]
     pub fn probe(&self, key: u64, ply: usize) -> Option<TtEntry> {
-        let e = self.entries[self.index(key)];
-        (e.key == key && e.depth >= 0).then(|| TtEntry {
+        let b = &self.buckets[self.index(key)].0;
+        b.iter().find(|e| e.key == key && e.depth >= 0).map(|e| TtEntry {
             score: score_from_tt(e.score as i32, ply) as i16,
-            ..e
+            ..*e
         })
     }
 
     #[inline(always)]
     pub fn store(&mut self, key: u64, mv: Move, score: i32, depth: i32, bound: Bound, ply: usize) {
+        let age = self.age;
         let idx = self.index(key);
-        let old = self.entries[idx];
-        // Keep a deeper entry of the same search unless the new one is exact.
-        // A qsearch entry (depth 0) never evicts another position's main-search entry of this search.
-        let shallow_evicts_deep = depth == 0 && old.key != key && old.age == self.age && old.depth > 0;
-        if !shallow_evicts_deep
-            && (old.key != key || old.age != self.age || depth >= old.depth as i32 || bound == Bound::Exact)
-        {
-            self.entries[idx] = TtEntry {
-                key,
-                // Keep the old best move when this search found none (fail-low).
-                mv: if mv == Move::NULL && old.key == key { old.mv } else { mv },
-                score: score_to_tt(score, ply) as i16,
-                depth: depth.clamp(0, 127) as i8,
-                bound,
-                age: self.age,
-            };
+        let b = &mut self.buckets[idx].0;
+        // Same key; else slot 0 if the new entry is at least as deep or slot 0 is from an older
+        // search; else slot 1 (qsearch entries mostly land there).
+        let slot = b
+            .iter()
+            .position(|e| e.key == key && e.depth >= 0)
+            .unwrap_or(if b[0].age != age || depth >= b[0].depth as i32 { 0 } else { 1 });
+        let old = b[slot];
+        let same = old.key == key && old.depth >= 0;
+        // Keep a deeper entry of the same position and search unless the new one is exact.
+        if same && old.age == age && depth < old.depth as i32 && bound != Bound::Exact {
+            return;
         }
+        b[slot] = TtEntry {
+            key,
+            // Keep the old best move when this search found none (fail-low).
+            mv: if mv == Move::NULL && same { old.mv } else { mv },
+            score: score_to_tt(score, ply) as i16,
+            depth: depth.clamp(0, 127) as i8,
+            bound,
+            age,
+        };
     }
 
     /// Per-mille of slots written by the current search (UCI `hashfull`).
     pub fn hashfull(&self) -> u64 {
-        let n = self.entries.len().min(1000);
-        self.entries[..n].iter().filter(|e| e.depth >= 0 && e.age == self.age).count() as u64 * 1000 / n as u64
+        let n = self.buckets.len().min(500);
+        let used = self.buckets[..n].iter().flat_map(|b| b.0.iter()).filter(|e| e.depth >= 0 && e.age == self.age).count();
+        (used * 1000 / (n * BUCKET)) as u64
     }
 }
 
@@ -137,5 +151,25 @@ mod tests {
         assert!(tt.probe(43, 0).is_none());
         tt.clear();
         assert!(tt.probe(42, 0).is_none());
+    }
+
+    #[test]
+    fn test_bucket_keeps_deep_entries() {
+        assert_eq!(std::mem::size_of::<Bucket>(), 32);
+        let mut tt = TranspositionTable::new(1);
+        // Small keys all map to bucket 0 (index is the high half of key * len).
+        let key = |k: u64| k + 1;
+        tt.store(key(0), Move::NULL, 0, 20, Bound::Exact, 0);
+        // Shallow entries of other positions (qsearch) rotate through slot 1 only.
+        for k in 1..10 {
+            tt.store(key(k), Move::NULL, 0, 0, Bound::Upper, 0);
+        }
+        assert_eq!(tt.probe(key(0), 0).map(|e| e.depth), Some(20));
+        assert_eq!(tt.probe(key(9), 0).map(|e| e.depth), Some(0));
+        assert!(tt.probe(key(8), 0).is_none());
+        // A new search lets slot 0 be replaced.
+        tt.new_search();
+        tt.store(key(10), Move::NULL, 0, 1, Bound::Exact, 0);
+        assert!(tt.probe(key(0), 0).is_none());
     }
 }

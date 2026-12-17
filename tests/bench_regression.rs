@@ -4,9 +4,9 @@ use aqueval::bench::run_bench_with_writer;
 /// Bench signature of the default build (NNUE with the net in `nets/`) and of the
 /// handcrafted-eval build (`--no-default-features`).
 #[cfg(feature = "nnue")]
-const SIGNATURE: u64 = 411_887;
+const SIGNATURE: u64 = 411_964;
 #[cfg(not(feature = "nnue"))]
-const SIGNATURE: u64 = 618_170;
+const SIGNATURE: u64 = 643_563;
 
 #[test]
 fn test_bench_deterministic_signature_consecutive_runs() {

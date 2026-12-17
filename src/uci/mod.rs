@@ -83,6 +83,11 @@ fn handle_position(board: &mut Board, tokens: &[&str]) {
     }
 }
 
+/// A time in milliseconds; GUIs send negative clocks after lag, which mean no time left.
+fn ms(tok: &str) -> Option<u64> {
+    tok.parse::<i64>().ok().map(|t| t.max(0) as u64)
+}
+
 /// Parses the arguments of a `go` command into `SearchLimits` and optional `perft` depth.
 struct ParsedGo {
     limits: SearchLimits,
@@ -120,37 +125,37 @@ fn parse_go(board: &Board, tokens: &[&str], move_overhead_ms: u64) -> ParsedGo {
             }
             "wtime" => {
                 if i + 1 < tokens.len() {
-                    wtime = tokens[i + 1].parse().ok();
+                    wtime = ms(tokens[i + 1]);
                     i += 1;
                 }
             }
             "btime" => {
                 if i + 1 < tokens.len() {
-                    btime = tokens[i + 1].parse().ok();
+                    btime = ms(tokens[i + 1]);
                     i += 1;
                 }
             }
             "winc" => {
                 if i + 1 < tokens.len() {
-                    winc = tokens[i + 1].parse().ok();
+                    winc = ms(tokens[i + 1]);
                     i += 1;
                 }
             }
             "binc" => {
                 if i + 1 < tokens.len() {
-                    binc = tokens[i + 1].parse().ok();
+                    binc = ms(tokens[i + 1]);
                     i += 1;
                 }
             }
             "movestogo" => {
                 if i + 1 < tokens.len() {
-                    movestogo = tokens[i + 1].parse().ok();
+                    movestogo = tokens[i + 1].parse().ok().filter(|&m: &u64| m > 0);
                     i += 1;
                 }
             }
             "movetime" => {
                 if i + 1 < tokens.len() {
-                    movetime = tokens[i + 1].parse().ok();
+                    movetime = ms(tokens[i + 1]);
                     i += 1;
                 }
             }
@@ -227,10 +232,10 @@ fn handle_setoption(options: &mut UciOptions, tokens: &[&str]) -> Option<String>
     let mut in_value = false;
 
     for &tok in tokens {
-        if tok.eq_ignore_ascii_case("name") {
+        // Once the value starts, "name" and "value" are part of it (e.g. a file path).
+        if tok.eq_ignore_ascii_case("name") && !in_value {
             in_name = true;
-            in_value = false;
-        } else if tok.eq_ignore_ascii_case("value") {
+        } else if tok.eq_ignore_ascii_case("value") && !in_value {
             in_name = false;
             in_value = true;
         } else if in_name {
@@ -351,10 +356,23 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
                 let _ = w.flush();
             }
             "setoption" => {
+                // The search thread holds the TT lock and reads the net: stop it first.
+                if let Some(mut active) = active_search.take() {
+                    active.stop_flag.store(true, Ordering::SeqCst);
+                    if let Some(h) = active.thread_handle.take() {
+                        let _ = h.join();
+                    }
+                }
                 let old_hash = options.hash_mb;
                 let message = handle_setoption(&mut options, args);
+                // Stored scores (and the correction history) depend on the eval and contempt.
+                let changes_scores = args.iter().any(|t| {
+                    ["contempt", "evalfile", "usennue"].iter().any(|o| t.eq_ignore_ascii_case(o))
+                });
                 if options.hash_mb != old_hash {
                     *tt.lock().unwrap() = TranspositionTable::new(options.hash_mb);
+                } else if changes_scores {
+                    tt.lock().unwrap().clear();
                 }
                 if let Some(msg) = message {
                     let mut w = writer.lock().unwrap();

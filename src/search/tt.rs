@@ -76,7 +76,11 @@ impl TranspositionTable {
         let idx = self.index(key);
         let old = self.entries[idx];
         // Keep a deeper entry of the same search unless the new one is exact.
-        if old.key != key || old.age != self.age || depth >= old.depth as i32 || bound == Bound::Exact {
+        // A qsearch entry (depth 0) never evicts another position's main-search entry of this search.
+        let shallow_evicts_deep = depth == 0 && old.key != key && old.age == self.age && old.depth > 0;
+        if !shallow_evicts_deep
+            && (old.key != key || old.age != self.age || depth >= old.depth as i32 || bound == Bound::Exact)
+        {
             self.entries[idx] = TtEntry {
                 key,
                 // Keep the old best move when this search found none (fail-low).

@@ -649,6 +649,28 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         return if in_check { 0 } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
     }
 
+    // TT: any stored bound cuts at null-window nodes (qsearch is depth 0, every entry is deep enough).
+    let key = board.zobrist_hash();
+    let tt_move = match ctx.tt.probe(key, ply) {
+        Some(e) => {
+            let score = e.score as i32;
+            if beta - alpha == 1
+                && board.halfmove_clock < 90
+                && match e.bound {
+                    Bound::Exact => true,
+                    Bound::Lower => score >= beta,
+                    Bound::Upper => score <= alpha,
+                }
+            {
+                return score;
+            }
+            e.mv
+        }
+        None => Move::NULL,
+    };
+    let alpha_orig = alpha;
+    let mut best_move = Move::NULL;
+
     let mut best_score = -MATE_SCORE + ply as i32;
     if !in_check {
         let stand_pat = ctx.eval.evaluate(board) + ctx.heur.correction(board);
@@ -663,9 +685,13 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     board.generate_legal_moves(&mut moves);
     // Noisy moves: captures and queen promotions; in check, every evasion.
     let noisy = |m: &Move| m.is_capture() || m.promotion_piece() == Some(PieceType::Queen);
-    let key = |m: &Move| if noisy(m) { mvv_lva(board, *m) + if m.is_capture() { 0 } else { 1000 } } else { i32::MIN };
+    let order = |m: &Move| match () {
+        _ if *m == tt_move && noisy(m) => i32::MAX,
+        _ if noisy(m) => mvv_lva(board, *m) + if m.is_capture() { 0 } else { 1000 },
+        _ => i32::MIN,
+    };
     let list = &mut moves.moves[..moves.count];
-    list.sort_unstable_by_key(|m| std::cmp::Reverse(key(m)));
+    list.sort_unstable_by_key(|m| std::cmp::Reverse(order(m)));
 
     for &m in list.iter() {
         if !in_check && !noisy(&m) {
@@ -683,11 +709,17 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
             return 0;
         }
         if score >= beta {
+            ctx.tt.store(key, m, score, 0, Bound::Lower, ply);
             return score;
         }
-        best_score = best_score.max(score);
+        if score > best_score {
+            best_score = score;
+            best_move = m;
+        }
         alpha = alpha.max(score);
     }
+    let bound = if best_score > alpha_orig { Bound::Exact } else { Bound::Upper };
+    ctx.tt.store(key, best_move, best_score, 0, bound, ply);
     best_score
 }
 

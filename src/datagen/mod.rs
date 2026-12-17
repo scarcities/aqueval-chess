@@ -25,7 +25,8 @@ use crate::board::Board;
 use crate::movegen::types::MoveList;
 use crate::search::tt::TranspositionTable;
 use crate::search::{search, SearchLimits, MATE_THRESHOLD};
-use crate::types::{Color, PieceType};
+use crate::search::insufficient_material;
+use crate::types::Color;
 
 #[derive(Clone, Debug)]
 pub struct DatagenConfig {
@@ -56,13 +57,14 @@ impl Default for DatagenConfig {
 }
 
 /// Openings whose first search is beyond this are discarded as unbalanced.
-const MAX_OPENING_SCORE: i32 = 1000;
+const MAX_OPENING_SCORE: i32 = 400;
 /// Adjudicate a win when the score stays beyond ±WIN_SCORE for the same side this many plies.
 const WIN_SCORE: i32 = 2000;
 const WIN_PLIES: u32 = 6;
 /// Adjudicate a draw after DRAW_FROM_PLY when |score| ≤ DRAW_SCORE for DRAW_PLIES plies.
 const DRAW_FROM_PLY: u32 = 80;
-const DRAW_SCORE: i32 = 10;
+// 20, not 10: the net scores dead draws at up to ~15 cp for the side to move (tempo).
+const DRAW_SCORE: i32 = 20;
 const DRAW_PLIES: u32 = 12;
 const MAX_GAME_PLIES: u32 = 400;
 /// Each move's soft node limit is drawn from ±NODE_JITTER_PCT % around the configured one,
@@ -74,15 +76,6 @@ struct Game {
     positions: Vec<(String, i32)>,
     /// 1.0 White won, 0.5 draw, 0.0 Black won.
     result: f32,
-}
-
-/// No side can mate: kings only, or kings plus a single minor piece.
-fn insufficient_material(board: &Board) -> bool {
-    let heavy = board.pieces[PieceType::Pawn.index()]
-        | board.pieces[PieceType::Rook.index()]
-        | board.pieces[PieceType::Queen.index()];
-    let minors = board.pieces[PieceType::Knight.index()] | board.pieces[PieceType::Bishop.index()];
-    heavy.is_empty() && minors.count() <= 1
 }
 
 /// Plays random opening moves; None if the game ended during them.
@@ -166,9 +159,13 @@ fn play_game(rng: &mut SplitMix64, tt: &mut TranspositionTable, cfg: &DatagenCon
 
 fn worker(id: usize, games: u64, cfg: &DatagenConfig, done_games: &AtomicU64, done_positions: &AtomicU64) -> std::io::Result<()> {
     let path = cfg.out_dir.join(format!("data_s{}_t{}.txt", cfg.seed, id));
-    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    // Never append: a rerun with the same seed replays the same games (duplicates). A new run
+    // needs a new seed or output directory.
+    let file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
+        std::io::Error::new(e.kind(), format!("{}: {e} (use a new --seed or output directory)", path.display()))
+    })?;
     let mut out = BufWriter::new(file);
-    let mut rng = SplitMix64::new(cfg.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (id as u64 + 1));
+    let mut rng = worker_rng(cfg.seed, id);
     let mut tt = TranspositionTable::new(cfg.hash_mb);
     let mut played = 0;
     while played < games {
@@ -178,6 +175,8 @@ fn worker(id: usize, games: u64, cfg: &DatagenConfig, done_games: &AtomicU64, do
         for (fen, score) in &game.positions {
             writeln!(out, "{fen} | {score} | {:.1}", game.result)?;
         }
+        // Whole games on disk: a killed run leaves no half-written line.
+        out.flush()?;
         played += 1;
         done_games.fetch_add(1, Ordering::Relaxed);
         done_positions.fetch_add(game.positions.len() as u64, Ordering::Relaxed);
@@ -235,8 +234,31 @@ pub fn run(cfg: &DatagenConfig) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Random stream of worker `id` for run `seed`. SplitMix64 only adds a constant per step, so
+/// starting states on that lattice (as seed·constant ^ id was) give the same stream shifted by
+/// a few steps: runs with neighbouring seeds then replayed each other's games (gen-2: ~30 % of
+/// positions duplicated). Hashing seed and id gives unrelated 64-bit starting states.
+fn worker_rng(seed: u64, id: usize) -> SplitMix64 {
+    let mixed = SplitMix64::new(seed).next_u64();
+    SplitMix64::new(SplitMix64::new(mixed ^ id as u64).next_u64())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worker_streams_do_not_overlap() {
+        // Neighbouring seeds and threads, as the gen-2 runs used: no value may appear in two streams.
+        let mut seen = std::collections::HashSet::new();
+        for seed in 20261216..20261220 {
+            for id in 0..10 {
+                let mut rng = super::worker_rng(seed, id);
+                for _ in 0..2000 {
+                    assert!(seen.insert(rng.next_u64()), "streams of seed {seed} overlap (thread {id})");
+                }
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

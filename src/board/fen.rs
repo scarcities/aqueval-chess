@@ -144,6 +144,25 @@ pub fn parse_fen(fen: &str) -> Result<ParsedFen, ParseFenError> {
             return Err(ParseFenError::InvalidEnPassant);
         }
     }
+    // Keep the EP square only when a pawn can take there, as make_move does: otherwise the same
+    // position would hash differently with and without it (missed transpositions and repetitions).
+    let ep_square = ep_square.filter(|&ep| {
+        let (pawn_sq, ours) = match side_to_move {
+            Color::White => (ep - 8, 'P'),
+            Color::Black => (ep + 8, 'p'),
+        };
+        (pawn_sq & 7 > 0 && is(pawn_sq - 1, ours)) || (pawn_sq & 7 < 7 && is(pawn_sq + 1, ours))
+    });
+
+    // At most 8 pawns per side, and promoted pieces only as many as pawns are missing: the
+    // move list holds 256 moves, which no such position reaches.
+    for (p, n, b, r, q) in [('P', 'N', 'B', 'R', 'Q'), ('p', 'n', 'b', 'r', 'q')] {
+        let count = |c: char| (0..64).filter(|&sq| is(sq, c)).count();
+        let extra = |c: char, base: usize| count(c).saturating_sub(base);
+        if count(p) + extra(n, 2) + extra(b, 2) + extra(r, 2) + extra(q, 1) > 8 {
+            return Err(ParseFenError::InvalidPiecePlacement);
+        }
+    }
 
     let halfmove_clock = if fields.len() > 4 {
         fields[4].parse::<u16>().map_err(|_| ParseFenError::InvalidHalfmoveClock)?
@@ -296,9 +315,13 @@ mod tests {
         let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
         assert_eq!(err(&format!("{start} w KQkq e3 0 1")), Some(ParseFenError::InvalidEnPassant));
         assert_eq!(err(&format!("{start} w KQkq e6 0 1")), Some(ParseFenError::InvalidEnPassant));
-        // Legal EP after 1.e4 is still accepted.
+        // Legal EP after 1.e4 is accepted, but dropped: no black pawn can take on e3.
         let after_e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
-        assert_eq!(parse_fen(after_e4).unwrap().ep_square, Some(20));
+        assert_eq!(parse_fen(after_e4).unwrap().ep_square, None);
+        let takeable = "rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+        assert_eq!(parse_fen(takeable).unwrap().ep_square, Some(20));
+        // Nine queens and eight pawns cannot come from a game.
+        assert_eq!(err("QQQQQQQQ/QPPPPPPP/P7/8/8/8/8/K6k w - - 0 1"), Some(ParseFenError::InvalidPiecePlacement));
     }
 
     #[test]

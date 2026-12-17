@@ -159,6 +159,8 @@ def make_model(torch, hidden=256):
             with torch.no_grad():
                 self.ft.weight.clamp_(-limit, limit)
                 self.out.weight.clamp_(-limit, limit)
+                # Exported as bias * QA * QB in i16: |bias| must stay below 32767 / 16320.
+                self.out.bias.clamp_(-2.0, 2.0)
 
     return Net()
 
@@ -256,7 +258,9 @@ def cmd_train(args):
                 print(f"  epoch {epoch} step {k + 1}/{steps} loss {total / (k + 1):.6f} ({(k + 1) * args.batch / (time.time() - t):.0f} pos/s)", flush=True)
         model.eval()
         with torch.no_grad():
-            val = np.mean([loss_of(*batch(val_idx[i : i + args.batch])).item() for i in range(0, n_val, args.batch)]) if n_val else float("nan")
+            # Weighted by batch size: the last, smaller batch counts per position like the others.
+            starts = range(0, n_val, args.batch)
+            val = sum(loss_of(*batch(val_idx[i : i + args.batch])).item() * len(val_idx[i : i + args.batch]) for i in starts) / n_val if n_val else float("nan")
         name = os.path.join(args.out, f"epoch{epoch:03d}")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "epoch": epoch, "hidden": args.hidden}, name + ".pt")
         export_net(model, name + ".nnue")

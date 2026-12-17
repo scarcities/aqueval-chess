@@ -1,6 +1,7 @@
 use crate::board::Board;
 use crate::board::fen::{BLACK_OO, BLACK_OOO, WHITE_OO, WHITE_OOO};
 use crate::board::zobrist::{castling_key, ep_key, piece_key, side_key};
+use crate::movegen::attacks::get_pawn_attacks;
 use crate::movegen::types::Move;
 use crate::types::{Color, Piece, PieceType};
 
@@ -108,8 +109,12 @@ impl Board {
         }
         if m.is_double_push() {
             let ep_sq = if us == Color::White { from + 8 } else { from - 8 };
-            self.ep_square = Some(ep_sq);
-            hash ^= ep_key(ep_sq & 7);
+            // Only when a pawn can take: otherwise the square changes nothing but the hash.
+            let takers = get_pawn_attacks(us, ep_sq) & self.pieces[PieceType::Pawn.index()] & self.colors[them.index()];
+            if takers.is_not_empty() {
+                self.ep_square = Some(ep_sq);
+                hash ^= ep_key(ep_sq & 7);
+            }
         }
 
         // 7. Update clocks
@@ -126,6 +131,11 @@ impl Board {
         // 8. Toggle side to move
         self.side_to_move = them;
         hash ^= side_key();
+        // An EP capture every taker of which would expose its king is no EP square either.
+        if let Some(ep) = self.ep_square.filter(|&ep| !self.has_legal_ep(ep)) {
+            self.ep_square = None;
+            hash ^= ep_key(ep & 7);
+        }
         self.zobrist_hash = hash;
 
         self.history.push(undo);
@@ -239,12 +249,37 @@ mod null_move_tests {
     #[test]
     fn test_null_move_roundtrip() {
         // EP square set so the null move must also clear and restore it.
-        let mut b = Board::from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1").unwrap();
+        let mut b = Board::from_fen("rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1").unwrap();
+        assert_eq!(b.ep_square(), Some(20));
         let before = b.clone();
         b.make_null_move();
         assert_eq!(b.zobrist_hash(), b.calculate_zobrist());
         assert_eq!(b.ep_square(), None);
         b.unmake_null_move();
         assert_eq!(b, before);
+    }
+
+    /// FEN and the incremental hash agree on which EP squares count.
+    fn after_move(fen: &str, uci: &str) -> Board {
+        use crate::movegen::types::MoveList;
+        let mut b = Board::from_fen(fen).unwrap();
+        let mut moves = MoveList::new();
+        b.generate_legal_moves(&mut moves);
+        let m = *moves.as_slice().iter().find(|m| m.to_uci() == uci).unwrap();
+        b.make_move(m);
+        assert_eq!(b.zobrist_hash(), b.calculate_zobrist());
+        b
+    }
+
+    #[test]
+    fn test_pinned_ep_is_no_ep_square() {
+        // d2-d4 beside e4, but exd3 would open the rank from Qh4 to Ka4: no EP square.
+        let b = after_move("8/8/8/8/k3p2Q/8/3P4/3K4 w - - 0 1", "d2d4");
+        assert_eq!(b.ep_square(), None);
+        assert_eq!(b.zobrist_hash(), Board::from_fen("8/8/8/8/k2Pp2Q/8/8/3K4 b - - 0 1").unwrap().zobrist_hash());
+        assert_eq!(Board::from_fen("8/8/8/8/k2Pp2Q/8/8/3K4 b - d3 0 1").unwrap().ep_square(), None);
+        // Without the queen the capture is legal and the square counts.
+        let b = after_move("8/8/8/8/k3p3/8/3P4/3K4 w - - 0 1", "d2d4");
+        assert_eq!(b.ep_square(), Some(19));
     }
 }

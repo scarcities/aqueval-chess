@@ -332,17 +332,28 @@ fn alpha_beta(
         depth += 1;
     }
 
+    // 50-move rule, a repetition (once inside the search path, threefold before the root) or
+    // no mating material; checked before qsearch too. Inside qsearch only material is checked:
+    // one side plays only captures there, so no position repeats, and a quiet evasion crossing
+    // the 50-move limit is accepted as rare.
+    // A checkmate given by the 100th half-move still counts as mate.
+    if board.halfmove_clock >= 100 && in_check {
+        let mut moves = MoveList::new();
+        board.generate_legal_moves(&mut moves);
+        if moves.is_empty() {
+            return -MATE_SCORE + ply as i32;
+        }
+    }
+    if board.halfmove_clock >= 100 || is_search_repetition(board, ctx.root_history) || insufficient_material(board) {
+        return draw_score(ply, ctx);
+    }
+
     if depth == 0 {
         return quiescence(board, ply, alpha, beta, ctx);
     }
     // Extensions can lengthen lines; the ply tables end at MAX_PLY.
     if ply >= MAX_PLY - 1 {
         return ctx.eval.evaluate(board);
-    }
-
-    // 50-move rule, or a repetition: once inside the search path, threefold before the root.
-    if board.halfmove_clock >= 100 || is_search_repetition(board, ctx.root_history) {
-        return draw_score(ply, ctx);
     }
 
     let key = board.zobrist_hash();
@@ -400,6 +411,7 @@ fn alpha_beta(
         && !ctx.heur.null_at[ply - 1]
         && has_non_pawn_material(board)
         && static_eval >= beta
+        && beta > -MATE_THRESHOLD
     {
         let r = 3 + depth / 4;
         board.make_null_move();
@@ -534,7 +546,7 @@ fn alpha_beta(
                 if !in_check && !m.is_capture() && score > static_eval {
                     ctx.heur.update_corr(board, static_eval, score, depth);
                 }
-                ctx.tt.store(key, m, score, depth as i32, Bound::Lower, ply);
+                store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply);
             }
             return score;
         }
@@ -558,7 +570,7 @@ fn alpha_beta(
     if !in_check && quiet_best && (bound == Bound::Exact || best_score < static_eval) {
         ctx.heur.update_corr(board, static_eval, best_score, depth);
     }
-    ctx.tt.store(key, best_move, best_score, depth as i32, bound, ply);
+    store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply);
     best_score
 }
 
@@ -582,21 +594,41 @@ fn pvs_child(
         return -alpha_beta(board, depth, ply, -beta, -alpha, beta - alpha == 1 && !cut_node, ctx);
     };
     let mut score = -alpha_beta(board, depth - reduction, ply, -alpha - 1, -alpha, reduction > 0 || !cut_node, ctx);
+    // After a stop the score is meaningless: no re-search (the caller discards it).
+    let stopped = |ctx: &SearchContext| ctx.stop_flag.load(Ordering::Relaxed);
     // A reduced move that beats alpha is re-searched at full depth first.
-    if score > alpha && reduction > 0 {
+    if score > alpha && reduction > 0 && !stopped(ctx) {
         score = -alpha_beta(board, depth, ply, -alpha - 1, -alpha, !cut_node, ctx);
     }
-    if score > alpha && score < beta {
+    if score > alpha && score < beta && !stopped(ctx) {
         -alpha_beta(board, depth, ply, -beta, -alpha, false, ctx)
     } else {
         score
     }
 }
 
+/// No side can mate: kings only, or kings plus a single minor piece.
+pub(crate) fn insufficient_material(board: &Board) -> bool {
+    let heavy = board.pieces[PieceType::Pawn.index()]
+        | board.pieces[PieceType::Rook.index()]
+        | board.pieces[PieceType::Queen.index()];
+    let minors = board.pieces[PieceType::Knight.index()] | board.pieces[PieceType::Bishop.index()];
+    heavy.is_empty() && minors.count() <= 1
+}
+
 fn has_non_pawn_material(board: &Board) -> bool {
     let ours = board.colors[board.side_to_move.index()];
     let pawns_kings = board.pieces[PieceType::Pawn.index()] | board.pieces[PieceType::King.index()];
     (ours & !pawns_kings).is_not_empty()
+}
+
+/// Stores in the TT unless the 50-move rule is near: a score shaped by an upcoming draw would
+/// be reused for the same position with a fresh clock (probes are already skipped there).
+#[allow(clippy::too_many_arguments)] // the TT entry's fields plus the board and context
+fn store_unless_near_50(ctx: &mut SearchContext, board: &Board, key: u64, m: Move, score: i32, depth: i32, bound: Bound, ply: usize) {
+    if board.halfmove_clock < 90 {
+        ctx.tt.store(key, m, score, depth, bound, ply);
+    }
 }
 
 /// Score of a draw for the side to move at `ply`: the root side (even plies) gets −contempt.
@@ -648,6 +680,10 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     if ply >= MAX_PLY - 1 {
         return if in_check { 0 } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
     }
+    // Captures can leave no mating material.
+    if insufficient_material(board) {
+        return draw_score(ply, ctx);
+    }
 
     // TT: any stored bound cuts at null-window nodes (qsearch is depth 0, every entry is deep enough).
     let key = board.zobrist_hash();
@@ -683,8 +719,13 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
 
     let mut moves = MoveList::new();
     board.generate_legal_moves(&mut moves);
-    // Noisy moves: captures and queen promotions; in check, every evasion.
-    let noisy = |m: &Move| m.is_capture() || m.promotion_piece() == Some(PieceType::Queen);
+    // Stalemate (mate is the -MATE_SCORE best score above, with no evasion to raise it).
+    if moves.is_empty() && !in_check {
+        return draw_score(ply, ctx);
+    }
+    // Noisy moves: captures and queen or knight promotions (a knight can mate or fork where a
+    // queen stalemates); in check, every evasion.
+    let noisy = |m: &Move| m.is_capture() || matches!(m.promotion_piece(), Some(PieceType::Queen | PieceType::Knight));
     let order = |m: &Move| match () {
         _ if *m == tt_move && noisy(m) => i32::MAX,
         _ if noisy(m) => mvv_lva(board, *m) + if m.is_capture() { 0 } else { 1000 },
@@ -709,7 +750,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
             return 0;
         }
         if score >= beta {
-            ctx.tt.store(key, m, score, 0, Bound::Lower, ply);
+            store_unless_near_50(ctx, board, key, m, score, 0, Bound::Lower, ply);
             return score;
         }
         if score > best_score {
@@ -719,7 +760,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         alpha = alpha.max(score);
     }
     let bound = if best_score > alpha_orig { Bound::Exact } else { Bound::Upper };
-    ctx.tt.store(key, best_move, best_score, 0, bound, ply);
+    store_unless_near_50(ctx, board, key, best_move, best_score, 0, bound, ply);
     best_score
 }
 
@@ -844,6 +885,9 @@ pub fn search(
             (-32000, 32000)
         };
         let mut fail_highs = 0;
+        // The last move that failed high in this iteration: better than last iteration's best,
+        // so it is kept if time runs out during its re-search.
+        let mut fail_high: Option<(Move, i32)> = None;
 
         // Order root moves: place current best_move first, then captures
         candidate_moves.sort_by_key(|&m| std::cmp::Reverse(heur.order_key(board, m, best_move, Move::NULL, 0)));
@@ -867,8 +911,9 @@ pub fn search(
             let mut depth_best_move = candidate_moves[0];
             let mut depth_best_score = -32000;
 
+            // Children only write eval_at from ply 1 on, so the root's entry is set once.
+            ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
             for (i, &m) in candidate_moves.iter().enumerate() {
-                ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) };
                 ctx.heur.record(board, 0, m);
                 let undo = ctx.eval.make_move(board, m);
                 let score = pvs_child(board, search_depth - 1, 1, alpha, beta_w, (i > 0).then_some(0), false, &mut ctx);
@@ -898,7 +943,9 @@ pub fn search(
                 beta_w = (alpha_w + beta_w) / 2;
                 alpha_w = (depth_best_score - delta).max(-32000);
                 fail_highs = 0;
+                fail_high = None;
             } else if depth_best_score >= beta_w && beta_w < 32000 {
+                fail_high = Some((depth_best_move, depth_best_score));
                 beta_w = (depth_best_score + delta).min(32000);
                 fail_highs = (fail_highs + 1).min(2);
                 // Search the move that failed high first next time.
@@ -912,9 +959,10 @@ pub fn search(
 
         if stop_flag.load(Ordering::Relaxed) {
             // Keep a move from the aborted iteration once it beat the window.
-            if usable && depth_best_score > -32000 {
-                best_move = depth_best_move;
-                best_score = depth_best_score;
+            let kept = if usable && depth_best_score > -32000 { Some((depth_best_move, depth_best_score)) } else { fail_high };
+            if let Some((m, score)) = kept {
+                best_move = m;
+                best_score = score;
                 // The GUI expects bestmove to start the last reported PV.
                 report(info_callback, current_depth, best_score, best_move, &stats);
             }
@@ -1051,6 +1099,34 @@ mod tests {
             let cp: i32 = score.strip_prefix("cp ").unwrap().parse().unwrap();
             assert!(cp.abs() < 80, "startpos {score}");
         }
+    }
+
+    /// Depth-1 score of one root move, `uci`.
+    fn score_of_move(fen: &str, uci: &str) -> String {
+        let mut board = Board::from_fen(fen).unwrap();
+        let mut moves = MoveList::new();
+        board.generate_legal_moves(&mut moves);
+        let m = *moves.as_slice().iter().find(|m| m.to_uci() == uci).unwrap();
+        let limits = SearchLimits { depth: Some(1), searchmoves: Some(vec![m]), ..Default::default() };
+        let scores = std::cell::RefCell::new(Vec::new());
+        let cb = |info: &SearchInfo| scores.borrow_mut().push(info.score_str.clone());
+        search_sync(&mut board, &limits, &AtomicBool::new(false), Some(&cb));
+        scores.into_inner().pop().unwrap()
+    }
+
+    #[test]
+    fn test_qsearch_sees_material_draw_and_knight_promotion() {
+        // Rb2 Bxb2 leaves K+B v K: a draw, not a rook down.
+        assert_eq!(score_of_move("7k/8/8/8/8/2b5/8/1R5K w - - 0 1", "b1b2"), "cp 0");
+        // After a6, f8=N# mates (f8=Q only stalemates).
+        assert_eq!(score_of_move("8/p3NPBk/5K2/P7/8/8/8/8 b - - 0 1", "a7a6"), "mate -1");
+    }
+
+    #[test]
+    fn test_mate_on_the_hundredth_half_move_is_mate() {
+        // Qf8# makes the half-move clock 100: still mate, not a 50-move draw.
+        let scores = scores_by_depth("7k/8/6K1/8/8/8/8/5Q2 w - - 99 120", 3);
+        assert_eq!(scores.last().unwrap(), "mate 1");
     }
 
     #[test]

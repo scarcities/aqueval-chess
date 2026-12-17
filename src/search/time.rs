@@ -14,10 +14,10 @@ impl TimeManager {
     /// Computes soft and hard search time limits given the clock state and parameters.
     ///
     /// Callers pass clock and movetime values with the UCI "Move Overhead" already subtracted.
-    /// - `movetime`: Exact time dedicated to this move (soft and hard limits equal `movetime`).
+    /// - `movetime`: Exact time dedicated to this move (hard limit only: the search uses all of it).
     /// - `wtime` / `btime`: Remaining clock time in milliseconds.
     /// - `winc` / `binc`: Clock increment in milliseconds.
-    /// - `movestogo`: Moves until next time control (defaults to 25 if sudden death).
+    /// - `movestogo`: Moves until next time control (default 25 with an increment, 40 without).
     pub fn calculate_limits(
         side: Color,
         wtime: Option<u64>,
@@ -30,7 +30,7 @@ impl TimeManager {
         if let Some(mt) = movetime {
             let dur = Duration::from_millis(mt.max(1));
             return TimeLimits {
-                soft_limit: Some(dur),
+                soft_limit: None,
                 hard_limit: Some(dur),
             };
         }
@@ -47,7 +47,8 @@ impl TimeManager {
             };
 
             let remaining = remaining.max(1);
-            let moves = movestogo.unwrap_or(25).clamp(1, 50);
+            // Sudden death without increment: keep more in reserve, nothing comes back.
+            let moves = movestogo.unwrap_or(if inc == 0 { 40 } else { 25 }).clamp(1, 50);
 
             // Base allocation per move
             let base = (remaining / moves) + (inc * 3 / 4);
@@ -87,7 +88,7 @@ mod tests {
             None,
             Some(1000),
         );
-        assert_eq!(limits.soft_limit, Some(Duration::from_millis(1000)));
+        assert_eq!(limits.soft_limit, None);
         assert_eq!(limits.hard_limit, Some(Duration::from_millis(1000)));
     }
 

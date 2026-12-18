@@ -11,7 +11,7 @@ fn print_usage() {
     println!("  aqueval perft <depth> [fen] [--divide]  # Runs perft leaf node counting");
     println!("  aqueval divide <depth> [fen]            # Runs perft divide breakdown");
     println!("  aqueval datagen [--out DIR] [--threads N] [--games N] [--nodes N] [--seed N]");
-    println!("                [--random-plies N] [--hash MB] [--evalfile NET]");
+    println!("                [--random-plies N] [--hash MB] [--evalfile NET] [--book EPD]");
     println!("                                        # Self-play training data (docs/NNUE.md)");
 }
 
@@ -38,6 +38,25 @@ fn run_datagen(args: &[String]) {
             "--seed" => cfg.seed = num(),
             "--random-plies" => cfg.random_plies = num() as usize,
             "--hash" => cfg.hash_mb = num() as usize,
+            "--book" => {
+                // One EPD or FEN per line; EPD lines get clocks appended.
+                let text = std::fs::read_to_string(value).unwrap_or_else(|e| {
+                    eprintln!("Error: --book {value}: {e}");
+                    process::exit(1);
+                });
+                for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    let fen = if fields.len() >= 6 { fields[..6].join(" ") } else { format!("{} 0 1", fields[..4.min(fields.len())].join(" ")) };
+                    match aqueval::board::Board::from_fen(&fen) {
+                        Ok(b) => cfg.book.push(b),
+                        Err(e) => {
+                            eprintln!("Error: --book line '{line}': {e:?}");
+                            process::exit(1);
+                        }
+                    }
+                }
+                println!("book: {} positions", cfg.book.len());
+            }
             "--evalfile" => {
                 if !cfg!(feature = "nnue") {
                     eprintln!("Error: --evalfile needs a build with --features nnue");

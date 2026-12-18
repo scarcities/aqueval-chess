@@ -75,6 +75,25 @@ impl Board {
     }
 
     pub fn generate_legal_moves(&self, moves: &mut MoveList) {
+        self.generate::<false>(moves);
+    }
+
+    /// The legal moves quiescence searches when not in check: captures (en passant included)
+    /// and queen or knight promotions, in the order `generate_legal_moves` lists them.
+    pub fn generate_noisy_moves(&self, moves: &mut MoveList) {
+        self.generate::<true>(moves);
+    }
+
+    /// Whether the king has a legal move to an empty square (quiescence stalemate test: then
+    /// the position is no stalemate, without generating every move).
+    pub fn king_has_quiet_move(&self) -> bool {
+        let us = self.side_to_move;
+        let ksq = self.king_square(us);
+        let vacated = self.occupied() ^ Bitboard::from_sq(ksq);
+        (get_king_attacks(ksq) & !self.occupied()).into_iter().any(|to| !self.is_square_attacked_by(to, !us, vacated))
+    }
+
+    fn generate<const NOISY: bool>(&self, moves: &mut MoveList) {
         let us = self.side_to_move;
         let them = !us;
         let ksq = self.king_square(us);
@@ -97,7 +116,9 @@ impl Board {
 
         // 2. Generate King moves
         let king_vacated_occ = occ ^ Bitboard::from_sq(ksq);
-        let king_targets = get_king_attacks(ksq) & !us_occ;
+        // Squares the pieces (not pawns) may move to: everything, or only captures.
+        let piece_targets = if NOISY { them_occ } else { !us_occ };
+        let king_targets = get_king_attacks(ksq) & piece_targets;
         for to in king_targets {
             if !self.is_square_attacked_by(to, them, king_vacated_occ) {
                 if them_occ.contains(to) {
@@ -122,7 +143,7 @@ impl Board {
         };
 
         // 4. Castling moves (only when not in check)
-        if num_checkers == 0 {
+        if num_checkers == 0 && !NOISY {
             if us == Color::White {
                 // White Kingside: E1(4) -> G1(6), Rook H1(7) -> F1(5)
                 if self.castling_rights & WHITE_OO != 0 {
@@ -220,15 +241,17 @@ impl Board {
                     if valid_targets.contains(to) {
                         if to >= 56 {
                             moves.push(Move::new(from, to, Move::PROMO_QUEEN));
-                            moves.push(Move::new(from, to, Move::PROMO_ROOK));
-                            moves.push(Move::new(from, to, Move::PROMO_BISHOP));
+                            if !NOISY {
+                                moves.push(Move::new(from, to, Move::PROMO_ROOK));
+                                moves.push(Move::new(from, to, Move::PROMO_BISHOP));
+                            }
                             moves.push(Move::new(from, to, Move::PROMO_KNIGHT));
-                        } else {
+                        } else if !NOISY {
                             moves.push(Move::new(from, to, Move::QUIET));
                         }
                     }
                     // Double push
-                    if from / 8 == 1 && !occ.contains(from + 16) && valid_targets.contains(from + 16) {
+                    if !NOISY && from / 8 == 1 && !occ.contains(from + 16) && valid_targets.contains(from + 16) {
                         moves.push(Move::new(from, from + 16, Move::DOUBLE_PAWN_PUSH));
                     }
                 }
@@ -250,15 +273,17 @@ impl Board {
                     if valid_targets.contains(to) {
                         if to <= 7 {
                             moves.push(Move::new(from, to, Move::PROMO_QUEEN));
-                            moves.push(Move::new(from, to, Move::PROMO_ROOK));
-                            moves.push(Move::new(from, to, Move::PROMO_BISHOP));
+                            if !NOISY {
+                                moves.push(Move::new(from, to, Move::PROMO_ROOK));
+                                moves.push(Move::new(from, to, Move::PROMO_BISHOP));
+                            }
                             moves.push(Move::new(from, to, Move::PROMO_KNIGHT));
-                        } else {
+                        } else if !NOISY {
                             moves.push(Move::new(from, to, Move::QUIET));
                         }
                     }
                     // Double push
-                    if from / 8 == 6 && !occ.contains(from - 16) && valid_targets.contains(from - 16) {
+                    if !NOISY && from / 8 == 6 && !occ.contains(from - 16) && valid_targets.contains(from - 16) {
                         moves.push(Move::new(from, from - 16, Move::DOUBLE_PAWN_PUSH));
                     }
                 }
@@ -317,7 +342,7 @@ impl Board {
             if pinned_bb.contains(from) {
                 continue; // Pinned knight can never move legally
             }
-            let targets = get_knight_attacks(from) & !us_occ & check_mask;
+            let targets = get_knight_attacks(from) & piece_targets & check_mask;
             for to in targets {
                 if them_occ.contains(to) {
                     moves.push(Move::new(from, to, Move::CAPTURE));
@@ -335,7 +360,7 @@ impl Board {
             } else {
                 Bitboard::ALL
             };
-            let targets = get_bishop_attacks(from, occ) & !us_occ & check_mask & ray_mask;
+            let targets = get_bishop_attacks(from, occ) & piece_targets & check_mask & ray_mask;
             for to in targets {
                 if them_occ.contains(to) {
                     moves.push(Move::new(from, to, Move::CAPTURE));
@@ -353,7 +378,7 @@ impl Board {
             } else {
                 Bitboard::ALL
             };
-            let targets = get_rook_attacks(from, occ) & !us_occ & check_mask & ray_mask;
+            let targets = get_rook_attacks(from, occ) & piece_targets & check_mask & ray_mask;
             for to in targets {
                 if them_occ.contains(to) {
                     moves.push(Move::new(from, to, Move::CAPTURE));
@@ -371,7 +396,7 @@ impl Board {
             } else {
                 Bitboard::ALL
             };
-            let targets = get_queen_attacks(from, occ) & !us_occ & check_mask & ray_mask;
+            let targets = get_queen_attacks(from, occ) & piece_targets & check_mask & ray_mask;
             for to in targets {
                 if them_occ.contains(to) {
                     moves.push(Move::new(from, to, Move::CAPTURE));

@@ -717,11 +717,21 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         best_score = stand_pat;
     }
 
+    // Out of check only the noisy moves are searched: generate just those.
     let mut moves = MoveList::new();
-    board.generate_legal_moves(&mut moves);
-    // Stalemate (mate is the -MATE_SCORE best score above, with no evasion to raise it).
-    if moves.is_empty() && !in_check {
-        return draw_score(ply, ctx);
+    if in_check {
+        board.generate_legal_moves(&mut moves);
+    } else {
+        board.generate_noisy_moves(&mut moves);
+        // Stalemate (mate is the -MATE_SCORE best score above, with no evasion to raise it):
+        // only possible without noisy moves and without a king move; then check every move.
+        if moves.is_empty() && !board.king_has_quiet_move() {
+            let mut all = MoveList::new();
+            board.generate_legal_moves(&mut all);
+            if all.is_empty() {
+                return draw_score(ply, ctx);
+            }
+        }
     }
     // Noisy moves: captures and queen or knight promotions (a knight can mate or fork where a
     // queen stalemates); in check, every evasion.

@@ -285,6 +285,20 @@ impl Heuristics {
         *c = ((*c * (256 - w) + (score - raw) * CORR_GRAIN * w) / 256).clamp(-CORR_MAX, CORR_MAX);
     }
 
+    /// Sorts `moves[start..]` by `order_key`, ties by the move itself (so the order never depends
+    /// on how the list was built). Keys computed once per move (SEE is not free), on the stack.
+    fn sort_moves(&self, board: &Board, moves: &mut MoveList, start: usize, tt_move: Move, counter: Move, ply: usize) {
+        let n = moves.count;
+        let mut keyed = [(0i32, Move::NULL); 256];
+        for (slot, &m) in keyed[start..n].iter_mut().zip(&moves.moves[start..n]) {
+            *slot = (self.order_key(board, m, tt_move, counter, ply), m);
+        }
+        keyed[start..n].sort_unstable_by_key(|&(k, m)| std::cmp::Reverse((k, m.0)));
+        for (dst, &(_, m)) in moves.moves[start..n].iter_mut().zip(&keyed[start..n]) {
+            *dst = m;
+        }
+    }
+
     /// Ordering key: TT/best move, good captures (SEE ≥ 0, by MVV-LVA), killers, quiet moves
     /// by history, then losing captures last.
     fn order_key(&self, board: &Board, m: Move, tt_move: Move, counter: Move, ply: usize) -> i32 {
@@ -428,28 +442,22 @@ fn alpha_beta(
         }
     }
 
-    let mut moves = MoveList::new();
-    board.generate_legal_moves(&mut moves);
-
-    if moves.is_empty() {
-        if board.is_in_check() {
-            return -MATE_SCORE + (ply as i32);
-        } else {
-            return draw_score(ply, ctx); // Stalemate
-        }
-    }
-
+    // A legal TT move is searched before the other moves are generated: it often cuts at once.
+    let tt_first = tt_move != Move::NULL && board.is_legal(tt_move);
     let counter = ctx.heur.counter_slot(board, ply).map_or(Move::NULL, |c| *c);
-    // Keys computed once per move (SEE is not free), sorted on the stack: no allocation.
-    let n = moves.count;
-    let mut keyed = [(0i32, Move::NULL); 256];
-    for (slot, &m) in keyed.iter_mut().zip(moves.as_slice()) {
-        *slot = (ctx.heur.order_key(board, m, tt_move, counter, ply), m);
-    }
-    // Ties broken by the move itself: the order never depends on how the list was built.
-    keyed[..n].sort_unstable_by_key(|&(k, m)| std::cmp::Reverse((k, m.0)));
-    for (dst, &(_, m)) in moves.moves[..n].iter_mut().zip(&keyed[..n]) {
-        *dst = m;
+    let mut moves = MoveList::new();
+    if tt_first {
+        moves.push(tt_move);
+    } else {
+        board.generate_legal_moves(&mut moves);
+        if moves.is_empty() {
+            if board.is_in_check() {
+                return -MATE_SCORE + (ply as i32);
+            } else {
+                return draw_score(ply, ctx); // Stalemate
+            }
+        }
+        ctx.heur.sort_moves(board, &mut moves, 0, tt_move, counter, ply);
     }
 
     let mut best_move = Move::NULL;
@@ -457,7 +465,22 @@ fn alpha_beta(
     let pv_node = beta - alpha > 1;
     let mut tried_quiets = [Move::NULL; 64];
     let mut quiets_tried = 0;
-    for (i, &m) in moves.as_slice().iter().enumerate() {
+    for i in 0.. {
+        // The TT move searched first did not cut: now the rest, without it.
+        if i == 1 && tt_first {
+            let mut all = MoveList::new();
+            board.generate_legal_moves(&mut all);
+            for &m in all.as_slice() {
+                if m != tt_move {
+                    moves.push(m);
+                }
+            }
+            ctx.heur.sort_moves(board, &mut moves, 1, tt_move, counter, ply);
+        }
+        if i >= moves.len() {
+            break;
+        }
+        let m = moves.moves[i];
         if m == excluded {
             continue;
         }

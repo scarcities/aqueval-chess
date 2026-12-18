@@ -52,3 +52,34 @@ fn noisy_moves_match_filtered_legal_moves() {
         }
     }
 }
+
+#[test]
+fn is_legal_matches_the_legal_move_list() {
+    // Every legal move passes; moves of the previous position and random 16-bit moves pass
+    // exactly when they are in the list.
+    use aqueval::movegen::types::Move;
+    let mut rng = SplitMix64::new(0x1E6A_15EE);
+    let mut checked = 0;
+    while checked < 30_000 {
+        let mut board = Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+        let mut prev: Vec<Move> = Vec::new();
+        for _ in 0..150 {
+            let mut moves = MoveList::new();
+            board.generate_legal_moves(&mut moves);
+            let legal = moves.as_slice();
+            for &m in legal {
+                assert!(board.is_legal(m), "{} {}", board.to_fen(), m.to_uci());
+            }
+            let randoms: Vec<Move> = (0..64).map(|_| Move(rng.next_u64() as u16)).collect();
+            for &m in prev.iter().chain(&randoms) {
+                assert_eq!(board.is_legal(m), legal.contains(&m), "{} {} flags {}", board.to_fen(), m.to_uci(), m.flags());
+            }
+            checked += 1;
+            if legal.is_empty() {
+                break;
+            }
+            prev = legal.to_vec();
+            board.make_move(legal[(rng.next_u64() % legal.len() as u64) as usize]);
+        }
+    }
+}

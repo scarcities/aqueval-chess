@@ -93,6 +93,73 @@ impl Board {
         (get_king_attacks(ksq) & !self.occupied()).into_iter().any(|to| !self.is_square_attacked_by(to, !us, vacated))
     }
 
+    /// Whether `m` is legal here, without generating the move list: a TT move may come from
+    /// another position on a key collision. Rare kinds (castling, en passant, promotions) are
+    /// looked up in the full list.
+    pub fn is_legal(&self, m: Move) -> bool {
+        if m == Move::NULL {
+            return false;
+        }
+        if m.is_castle() || m.is_en_passant() || m.is_promotion() {
+            let mut moves = MoveList::new();
+            self.generate_legal_moves(&mut moves);
+            return moves.as_slice().contains(&m);
+        }
+        let flags = m.flags();
+        if flags != Move::QUIET && flags != Move::CAPTURE && flags != Move::DOUBLE_PAWN_PUSH {
+            return false;
+        }
+        let us = self.side_to_move;
+        let (from, to) = (m.from_sq(), m.to_sq());
+        let us_occ = self.colors[us.index()];
+        let them_occ = self.colors[(!us).index()];
+        let occ = self.occupied();
+        let Some(piece) = self.piece_at(from).filter(|p| p.color == us) else {
+            return false;
+        };
+        if us_occ.contains(to) || m.is_capture() != them_occ.contains(to) {
+            return false;
+        }
+        if m.is_double_push() && piece.piece_type != PieceType::Pawn {
+            return false;
+        }
+        let reaches = match piece.piece_type {
+            PieceType::Pawn => {
+                let (fwd, start_rank, last_rank) = if us == Color::White { (8i32, 1, 7) } else { (-8i32, 6, 0) };
+                let one = (from as i32 + fwd) as u8;
+                if to / 8 == last_rank {
+                    false // only as a promotion
+                } else if m.is_double_push() {
+                    from / 8 == start_rank && to as i32 == from as i32 + 2 * fwd && !occ.contains(one) && !occ.contains(to)
+                } else if m.is_capture() {
+                    get_pawn_attacks(us, from).contains(to)
+                } else {
+                    to == one && !occ.contains(to)
+                }
+            }
+            PieceType::Knight => get_knight_attacks(from).contains(to),
+            PieceType::Bishop => get_bishop_attacks(from, occ).contains(to),
+            PieceType::Rook => get_rook_attacks(from, occ).contains(to),
+            PieceType::Queen => get_queen_attacks(from, occ).contains(to),
+            PieceType::King => get_king_attacks(from).contains(to),
+        };
+        if !reaches {
+            return false;
+        }
+        // Our king must not be attacked afterwards (a captured piece attacks nothing).
+        let ksq = if piece.piece_type == PieceType::King { to } else { self.king_square(us) };
+        let to_bb = Bitboard::from_sq(to);
+        let occ_after = (occ ^ Bitboard::from_sq(from)) | to_bb;
+        let p = &self.pieces;
+        let queens = p[PieceType::Queen.index()];
+        let attackers = (get_knight_attacks(ksq) & p[PieceType::Knight.index()])
+            | (get_pawn_attacks(us, ksq) & p[PieceType::Pawn.index()])
+            | (get_king_attacks(ksq) & p[PieceType::King.index()])
+            | (get_bishop_attacks(ksq, occ_after) & (p[PieceType::Bishop.index()] | queens))
+            | (get_rook_attacks(ksq, occ_after) & (p[PieceType::Rook.index()] | queens));
+        (attackers & them_occ & !to_bb).is_empty()
+    }
+
     fn generate<const NOISY: bool>(&self, moves: &mut MoveList) {
         let us = self.side_to_move;
         let them = !us;

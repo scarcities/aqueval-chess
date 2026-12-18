@@ -23,6 +23,23 @@ struct ActiveSearch {
     thread_handle: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Stops a running search (also a ponder search) and waits for it. Every `go` gets its
+/// `bestmove`, also when the search ends because of another command (setoption, position, ...).
+fn stop_search<W: Write>(active: Option<ActiveSearch>, writer: &Arc<Mutex<W>>) {
+    let Some(mut active) = active else { return };
+    active.is_pondering.store(false, Ordering::SeqCst);
+    active.stop_flag.store(true, Ordering::SeqCst);
+    if let Some(h) = active.thread_handle.take() {
+        let _ = h.join();
+    }
+    if !active.best_move_emitted.swap(true, Ordering::SeqCst) {
+        let r = *active.last_result.lock().unwrap();
+        let mut w = writer.lock().unwrap();
+        let _ = writeln!(w, "{}", bestmove_line(r));
+        let _ = w.flush();
+    }
+}
+
 /// `bestmove <move>`, plus `ponder <reply>` when the TT knows the expected reply.
 fn bestmove_line(result: Option<SearchResult>) -> String {
     match result {
@@ -357,12 +374,7 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
             }
             "setoption" => {
                 // The search thread holds the TT lock and reads the net: stop it first.
-                if let Some(mut active) = active_search.take() {
-                    active.stop_flag.store(true, Ordering::SeqCst);
-                    if let Some(h) = active.thread_handle.take() {
-                        let _ = h.join();
-                    }
-                }
+                stop_search(active_search.take(), &writer);
                 let old_hash = options.hash_mb;
                 let message = handle_setoption(&mut options, args);
                 // Stored scores (and the correction history) depend on the eval and contempt.
@@ -384,31 +396,16 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
                 // Unsupported / free engine
             }
             "ucinewgame" => {
-                if let Some(mut active) = active_search.take() {
-                    active.stop_flag.store(true, Ordering::SeqCst);
-                    if let Some(h) = active.thread_handle.take() {
-                        let _ = h.join();
-                    }
-                }
+                stop_search(active_search.take(), &writer);
                 board = Board::startpos();
                 tt.lock().unwrap().clear();
             }
             "position" => {
-                if let Some(mut active) = active_search.take() {
-                    active.stop_flag.store(true, Ordering::SeqCst);
-                    if let Some(h) = active.thread_handle.take() {
-                        let _ = h.join();
-                    }
-                }
+                stop_search(active_search.take(), &writer);
                 handle_position(&mut board, args);
             }
             "go" => {
-                if let Some(mut active) = active_search.take() {
-                    active.stop_flag.store(true, Ordering::SeqCst);
-                    if let Some(h) = active.thread_handle.take() {
-                        let _ = h.join();
-                    }
-                }
+                stop_search(active_search.take(), &writer);
 
                 let mut parsed_go = parse_go(&board, args, options.move_overhead_ms);
                 parsed_go.limits.contempt = options.contempt;
@@ -495,36 +492,14 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
                 }
             }
             "stop" => {
-                if let Some(mut active) = active_search.take() {
-                    active.is_pondering.store(false, Ordering::SeqCst);
-                    active.stop_flag.store(true, Ordering::SeqCst);
-                    if let Some(h) = active.thread_handle.take() {
-                        let _ = h.join();
-                    }
-                    if !active.best_move_emitted.swap(true, Ordering::SeqCst) {
-                        let r = *active.last_result.lock().unwrap();
-                        let mut w = writer.lock().unwrap();
-                        let _ = writeln!(w, "{}", bestmove_line(r));
-                        let _ = w.flush();
-                    }
-                }
+                stop_search(active_search.take(), &writer);
             }
             "quit" => {
-                if let Some(mut active) = active_search.take() {
-                    active.stop_flag.store(true, Ordering::SeqCst);
-                    if let Some(h) = active.thread_handle.take() {
-                        let _ = h.join();
-                    }
-                }
+                stop_search(active_search.take(), &writer);
                 break;
             }
             "bench" => {
-                if let Some(mut active) = active_search.take() {
-                    active.stop_flag.store(true, Ordering::SeqCst);
-                    if let Some(h) = active.thread_handle.take() {
-                        let _ = h.join();
-                    }
-                }
+                stop_search(active_search.take(), &writer);
                 let depth = args.first().and_then(|s| s.parse::<usize>().ok());
                 let mut w = writer.lock().unwrap();
                 crate::bench::run_bench_with_writer(depth, &mut *w);

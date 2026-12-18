@@ -40,6 +40,9 @@ pub struct DatagenConfig {
     /// Random plies at the start of each game (one more on odd seeds of the game RNG).
     pub random_plies: usize,
     pub hash_mb: usize,
+    /// Start positions (from an opening book); empty = the start position. The random plies
+    /// are played after a randomly chosen one.
+    pub book: Vec<Board>,
 }
 
 impl Default for DatagenConfig {
@@ -52,6 +55,7 @@ impl Default for DatagenConfig {
             seed: 1,
             random_plies: 8,
             hash_mb: 16,
+            book: Vec::new(),
         }
     }
 }
@@ -79,8 +83,7 @@ struct Game {
 }
 
 /// Plays random opening moves; None if the game ended during them.
-fn random_opening(rng: &mut SplitMix64, plies: usize) -> Option<Board> {
-    let mut board = Board::startpos();
+fn random_opening(rng: &mut SplitMix64, mut board: Board, plies: usize) -> Option<Board> {
     for _ in 0..plies {
         let mut moves = MoveList::new();
         board.generate_legal_moves(&mut moves);
@@ -97,7 +100,12 @@ fn random_opening(rng: &mut SplitMix64, plies: usize) -> Option<Board> {
 
 fn play_game(rng: &mut SplitMix64, tt: &mut TranspositionTable, cfg: &DatagenConfig) -> Option<Game> {
     let plies = cfg.random_plies + (rng.next_u64() & 1) as usize;
-    let mut board = random_opening(rng, plies)?;
+    let start = if cfg.book.is_empty() {
+        Board::startpos()
+    } else {
+        cfg.book[(rng.next_u64() % cfg.book.len() as u64) as usize].clone()
+    };
+    let mut board = random_opening(rng, start, plies)?;
     tt.clear();
     let stop = AtomicBool::new(false);
     let mut positions = Vec::new();

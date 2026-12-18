@@ -6,6 +6,14 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Bug fixes: UCI, draws in the search, en passant, datagen, trainer (bench 411964 → 409217; handcrafted build 643563 → 594263)
+- UCI: negative clocks mean no time left, `movestogo 0` is ignored, `movetime` uses its whole time, sudden death keeps more reserve; `setoption` stops a running search (no deadlock) and clears the TT when the eval changes; option values may contain `name`. Every `go` gets exactly one `bestmove`, also when `setoption`, `position`, `go`, `ucinewgame`, `bench` or `quit` ends the search.
+- Search: draws (50 moves, repetition, no mating material) are checked before the quiescence search; the quiescence search knows stalemate and material draws and tries knight promotions; a mate given by the 100th half-move is mate, not a 50-move draw; no TT stores from half-move 90; null-move pruning not against mate scores; no re-search after a stop; an aspiration fail-high move is kept on timeout; root static eval with correction history; SEE values en passant.
+- Board: the en-passant square is set only when the capture is legal (pinned takers too), in make/unmake and FEN; FEN rejects impossible piece counts; MoveList push is bounds-checked.
+- Datagen: seed and thread are hashed into the RNG start (neighbouring seeds replayed each other's games); refuses to append to an existing file; openings within 400 cp, draw adjudication at 20 cp; `--book` start positions (FEN or EPD).
+- Trainer: output bias clipped; `--val-data` (fixed validation set), `--max-score` and `--endgame-keep` thinning; positions of the training set that are also in the validation set are dropped (abort above 5 %).
+- SPRT 8+0.08 non-regression [−8, 0] vs main (r54): −0.1 ± 4.0 Elo, H1 after 11,684 games (2026-12-18). The fixes alone vs r52: −0.2 ± 3.9 Elo, H1 after 11,986 games.
+
 ### TT buckets (bench 411887 → 411964; handcrafted build 618170 → 643563)
 - The transposition table stores two entries per 32-byte bucket: slot 0 keeps the deeper entry (replaced by a new search or an entry at least as deep), slot 1 always takes the rest, so qsearch and shallow entries no longer push out deep ones. SPRT 8+0.08 with Hash 2 MB (so the table fills up): +10.7 ± 7.9 Elo, H1 after 3056 games (2026-12-17). The gain at larger hash sizes is not measured.
 

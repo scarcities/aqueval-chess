@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Quiescence: only noisy moves generated (bench 409217 → 385926; handcrafted build 594263 → 573148)
+- Out of check the quiescence search generates only captures and queen/knight promotions instead of the full move list filtered afterwards; stalemate is still detected (a king-move test, then the full list). Move order ties are broken by the move, so the order no longer depends on generation order (this changes the bench). Roughly +15 % nps, measured under load, not on an idle machine.
+- SPRT 8+0.08 [0, 10] vs main 27954cc: +42.6 ± 17.3 Elo, H1 after 590 games (2026-12-19). Before on the r56 base (without TT buckets): +53.3 ± 18.5 Elo, H1 after 460 games. Why the gain is this large is not established.
+
 ### Bug fixes: UCI, draws in the search, en passant, datagen, trainer (bench 411964 → 409217; handcrafted build 643563 → 594263)
 - UCI: negative clocks mean no time left, `movestogo 0` is ignored, `movetime` uses its whole time, sudden death keeps more reserve; `setoption` stops a running search (no deadlock) and clears the TT when the eval changes; option values may contain `name`. Every `go` gets exactly one `bestmove`, also when `setoption`, `position`, `go`, `ucinewgame`, `bench` or `quit` ends the search.
 - Search: draws (50 moves, repetition, no mating material) are checked before the quiescence search; the quiescence search knows stalemate and material draws and tries knight promotions; a mate given by the 100th half-move is mate, not a 50-move draw; no TT stores from half-move 90; null-move pruning not against mate scores; no re-search after a stop; an aspiration fail-high move is kept on timeout; root static eval with correction history; SEE values en passant.

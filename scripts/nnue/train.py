@@ -185,6 +185,34 @@ def export_net(model, path):
 # ---------------------------------------------------------------- training
 
 
+def position_hashes(pieces, stm, idx=None, chunk=5_000_000):
+    """64-bit hash per position (piece list + side to move), for overlap checks."""
+    n = len(stm) if idx is None else len(idx)
+    out = np.empty(n, dtype=np.uint64)
+    mult = (np.arange(1, 9, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)) | np.uint64(1)
+    for st in range(0, n, chunk):
+        rows = slice(st, min(n, st + chunk)) if idx is None else idx[st : st + chunk]  # same order as idx
+        words = np.ascontiguousarray(pieces[rows]).view(np.uint64)  # 32 x u16 = 8 x u64 per row
+        with np.errstate(over="ignore"):
+            h = (words * mult).sum(axis=1, dtype=np.uint64) ^ stm[rows].astype(np.uint64)
+            h ^= h >> np.uint64(31)
+            h *= np.uint64(0xBF58476D1CE4E5B9)
+        out[st : st + len(h)] = h
+    return out
+
+
+def drop_overlap(train_idx, train_hash, val_hash):
+    """Training indices whose position is also in the validation set are dropped."""
+    overlap = np.isin(train_hash, val_hash)
+    n = int(overlap.sum())
+    share = n / max(1, len(train_idx))
+    print(f"overlap check: {n} training positions ({share:.3%}) also in validation, dropped")
+    if share > 0.05:
+        # More than a few shared openings: validation and training data are not independent.
+        raise SystemExit(f"error: {share:.1%} of the training positions are in the validation set; use independent data")
+    return train_idx[~overlap]
+
+
 def cmd_train(args):
     import torch
 
@@ -229,6 +257,10 @@ def cmd_train(args):
             val_idx = val_idx[keep[val_idx]]
         print(f"thinned to {int(keep.sum())} of {n} positions (|score| <= {args.max_score or 'any'}, "
               f"{args.endgame_keep:.0%} of positions with <= {args.endgame_pieces} pieces)")
+    # Training never sees a validation position (openings and book lines repeat across games).
+    val_pieces, val_stm = val_arrays[0], val_arrays[1]
+    val_hash = np.unique(position_hashes(val_pieces, val_stm, val_idx))
+    train_idx = drop_overlap(train_idx, position_hashes(pieces, stm, train_idx), val_hash)
     n_val = len(val_idx)
     print(f"{n} positions ({len(train_idx)} train, {n_val} validation) on {device}")
 

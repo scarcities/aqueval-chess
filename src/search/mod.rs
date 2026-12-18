@@ -732,7 +732,8 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         _ => i32::MIN,
     };
     let list = &mut moves.moves[..moves.count];
-    list.sort_unstable_by_key(|m| std::cmp::Reverse(order(m)));
+    // Ties broken by the move itself, so the order never depends on what else the list holds.
+    list.sort_unstable_by_key(|m| std::cmp::Reverse((order(m), m.0)));
 
     for &m in list.iter() {
         if !in_check && !noisy(&m) {

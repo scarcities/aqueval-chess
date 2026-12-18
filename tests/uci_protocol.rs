@@ -328,3 +328,30 @@ fn test_subprocess_contempt_scores_draws() {
     // A positive contempt makes Black avoid it.
     assert_ne!(run(100).0, "f6g8");
 }
+
+#[test]
+fn test_subprocess_command_during_search_still_gets_one_bestmove() {
+    // A command that ends a running search (here setoption) must not swallow its bestmove,
+    // and the later `stop` must not add a second one.
+    for go in ["go infinite", "go ponder wtime 10000 btime 10000"] {
+        let mut session = UciSession::start();
+        session.send("position startpos");
+        session.send(go);
+        thread::sleep(Duration::from_millis(200));
+        session.send("setoption name Hash value 32");
+        session.send("stop");
+        session.send("isready");
+        let mut bestmoves = 0;
+        loop {
+            let line = session.read_line();
+            if line.starts_with("bestmove ") {
+                bestmoves += 1;
+            }
+            if line == "readyok" {
+                break;
+            }
+        }
+        session.quit();
+        assert_eq!(bestmoves, 1, "{go}: expected exactly one bestmove");
+    }
+}

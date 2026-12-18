@@ -205,7 +205,14 @@ def cmd_train(args):
     for st in starts:
         val_mask[st : st + block] = True
     val_idx, train_idx = np.flatnonzero(val_mask), np.flatnonzero(~val_mask)
-    # Optional thinning, same for training and validation: decided positions (mop-up) and a
+    val_arrays = (pieces, stm, score, result)
+    if args.val_data:
+        # Fixed validation set (prepared separately, never trained on, never thinned): losses
+        # stay comparable across data sets and thinning settings.
+        vload = lambda name: np.load(os.path.join(args.val_data, f"{name}.npy"))
+        val_arrays = tuple(vload(n) for n in ("pieces", "stm", "score", "result"))
+        val_idx, train_idx = np.arange(len(val_arrays[1])), np.arange(n)
+    # Optional thinning, for training (and validation, unless --val-data): decided positions (mop-up) and a
     # share of the sparse endgames, which self-play data over-represents.
     if args.max_score or args.endgame_keep < 1:
         keep = np.ones(n, dtype=bool)
@@ -217,7 +224,9 @@ def cmd_train(args):
             if args.endgame_keep < 1:
                 sparse = (pieces[sl] != PAD).sum(axis=1) <= args.endgame_pieces
                 keep[sl] &= ~sparse | (rng.random(sl.stop - sl.start) < args.endgame_keep)
-        val_idx, train_idx = val_idx[keep[val_idx]], train_idx[keep[train_idx]]
+        train_idx = train_idx[keep[train_idx]]
+        if not args.val_data:
+            val_idx = val_idx[keep[val_idx]]
         print(f"thinned to {int(keep.sum())} of {n} positions (|score| <= {args.max_score or 'any'}, "
               f"{args.endgame_keep:.0%} of positions with <= {args.endgame_pieces} pieces)")
     n_val = len(val_idx)
@@ -234,12 +243,13 @@ def cmd_train(args):
         opt.load_state_dict(ckpt["opt"])
         start_epoch = ckpt["epoch"] + 1
 
-    def batch(idx):
+    def batch(idx, arrays=(pieces, stm, score, result)):
+        pieces_, stm_, score_, result_ = arrays
         idx = np.sort(idx)  # sequential reads when memory-mapped
-        p = torch.from_numpy(pieces[idx].astype(np.int32)).to(device)
-        s = torch.from_numpy(stm[idx].astype(np.int64)).to(device)
-        cp = torch.from_numpy(score[idx].astype(np.float32)).to(device)
-        res = torch.from_numpy(result[idx].astype(np.float32) / 2).to(device)
+        p = torch.from_numpy(pieces_[idx].astype(np.int32)).to(device)
+        s = torch.from_numpy(stm_[idx].astype(np.int64)).to(device)
+        cp = torch.from_numpy(score_[idx].astype(np.float32)).to(device)
+        res = torch.from_numpy(result_[idx].astype(np.float32) / 2).to(device)
         # Targets from the side to move's view.
         sign = 1 - 2 * s.float()
         cp, res = cp * sign, torch.where(s.bool(), 1 - res, res)
@@ -275,7 +285,7 @@ def cmd_train(args):
         with torch.no_grad():
             # Weighted by batch size: the last, smaller batch counts per position like the others.
             starts = range(0, n_val, args.batch)
-            val = sum(loss_of(*batch(val_idx[i : i + args.batch])).item() * len(val_idx[i : i + args.batch]) for i in starts) / n_val if n_val else float("nan")
+            val = sum(loss_of(*batch(val_idx[i : i + args.batch], val_arrays)).item() * len(val_idx[i : i + args.batch]) for i in starts) / n_val if n_val else float("nan")
         name = os.path.join(args.out, f"epoch{epoch:03d}")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "epoch": epoch, "hidden": args.hidden}, name + ".pt")
         export_net(model, name + ".nnue")
@@ -345,6 +355,7 @@ def main():
     p.add_argument("--in-memory", action="store_true", help="load the data into RAM (faster)")
     p.add_argument("--resume")
     p.add_argument("--hidden", type=int, default=256, help="hidden neurons per perspective (multiple of 16, up to 1024)")
+    p.add_argument("--val-data", help="prepared directory used as the fixed validation set (default: blocks of --data)")
     p.add_argument("--max-score", type=int, default=0, help="drop positions with |score| above this (cp, 0 = keep all)")
     p.add_argument("--endgame-keep", type=float, default=1.0, help="share kept of positions with at most --endgame-pieces pieces")
     p.add_argument("--endgame-pieces", type=int, default=8, help="pieces (kings included) that make a sparse endgame")

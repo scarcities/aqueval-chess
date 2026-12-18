@@ -446,7 +446,8 @@ fn alpha_beta(
     for (slot, &m) in keyed.iter_mut().zip(moves.as_slice()) {
         *slot = (ctx.heur.order_key(board, m, tt_move, counter, ply), m);
     }
-    keyed[..n].sort_unstable_by_key(|&(k, _)| std::cmp::Reverse(k));
+    // Ties broken by the move itself: the order never depends on how the list was built.
+    keyed[..n].sort_unstable_by_key(|&(k, m)| std::cmp::Reverse((k, m.0)));
     for (dst, &(_, m)) in moves.moves[..n].iter_mut().zip(&keyed[..n]) {
         *dst = m;
     }

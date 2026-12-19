@@ -1293,6 +1293,26 @@ mod tests {
         assert_eq!(score_of_move("8/p3NPBk/5K2/P7/8/8/8/8 b - - 0 1", "a7a6"), "mate -1");
     }
 
+    /// Depth-2 score of one root move: the reply node is a full-width node (not quiescence).
+    fn score_of_move_depth2(fen: &str, uci: &str) -> String {
+        let mut board = Board::from_fen(fen).unwrap();
+        let mut moves = MoveList::new();
+        board.generate_legal_moves(&mut moves);
+        let m = *moves.as_slice().iter().find(|m| m.to_uci() == uci).unwrap();
+        let limits = SearchLimits { depth: Some(2), searchmoves: Some(vec![m]), ..Default::default() };
+        let scores = std::cell::RefCell::new(Vec::new());
+        let cb = |info: &SearchInfo| scores.borrow_mut().push(info.score_str.clone());
+        search_sync(&mut board, &limits, &AtomicBool::new(false), Some(&cb));
+        scores.into_inner().pop().unwrap()
+    }
+
+    #[test]
+    fn test_mate_and_stalemate_in_the_tree() {
+        // Staged move picker: a node without legal moves is mate or stalemate, found after the loop.
+        assert_eq!(score_of_move_depth2("6k1/5ppp/8/8/8/8/8/K3R3 w - - 0 1", "e1e8"), "mate 1");
+        assert_eq!(score_of_move_depth2("k7/8/1Q6/8/8/8/8/K7 w - - 0 1", "a1a2"), "cp 0");
+    }
+
     #[test]
     fn test_mate_on_the_hundredth_half_move_is_mate() {
         // Qf8# makes the half-move clock 100: still mate, not a 50-move draw.

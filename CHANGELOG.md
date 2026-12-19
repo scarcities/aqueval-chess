@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: TT move before move generation, move order ties broken by the move (bench 385926 → 394799; handcrafted build 573148 → 731854)
+- A legal TT move (checked with `Board::is_legal`, covered by a randomized test against the legal move list) is searched before the remaining moves are generated, so a TT cutoff skips move generation. Ties in the main search's move order are broken by the move, so the order no longer depends on generation order. Roughly +20 % nps, measured under load, not on an idle machine; at equal time about +0.15 plies deeper on average (+0.07 early, +0.20 late in the game).
+- SPRT 8+0.08 [0, 10] vs main 458b099: +10.8 ± 7.9 Elo (nElo +17.5 ± 12.7), H1 after 2858 games, 0 time losses (2026-12-19). Before on the r60 base (r56, without TT buckets): +7.6 ± 6.0 Elo, H1 after 4984 games.
+
 ### Quiescence: only noisy moves generated (bench 409217 → 385926; handcrafted build 594263 → 573148)
 - Out of check the quiescence search generates only captures and queen/knight promotions instead of the full move list filtered afterwards; stalemate is still detected (a king-move test, then the full list). Move order ties are broken by the move, so the order no longer depends on generation order (this changes the bench). Roughly +15 % nps, measured under load, not on an idle machine.
 - SPRT 8+0.08 [0, 10] vs main 27954cc: +42.6 ± 17.3 Elo, H1 after 590 games (2026-12-19). Before on the r56 base (without TT buckets): +53.3 ± 18.5 Elo, H1 after 460 games. Why the gain is this large is not established.

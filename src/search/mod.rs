@@ -285,20 +285,6 @@ impl Heuristics {
         *c = ((*c * (256 - w) + (score - raw) * CORR_GRAIN * w) / 256).clamp(-CORR_MAX, CORR_MAX);
     }
 
-    /// Sorts `moves[start..]` by `order_key`, ties by the move itself (so the order never depends
-    /// on how the list was built). Keys computed once per move (SEE is not free), on the stack.
-    fn sort_moves(&self, board: &Board, moves: &mut MoveList, start: usize, tt_move: Move, counter: Move, ply: usize) {
-        let n = moves.count;
-        let mut keyed = [(0i32, Move::NULL); 256];
-        for (slot, &m) in keyed[start..n].iter_mut().zip(&moves.moves[start..n]) {
-            *slot = (self.order_key(board, m, tt_move, counter, ply), m);
-        }
-        keyed[start..n].sort_unstable_by_key(|&(k, m)| std::cmp::Reverse((k, m.0)));
-        for (dst, &(_, m)) in moves.moves[start..n].iter_mut().zip(&keyed[start..n]) {
-            *dst = m;
-        }
-    }
-
     /// Ordering key: TT/best move, good captures (SEE ≥ 0, by MVV-LVA), killers, quiet moves
     /// by history, then losing captures last.
     fn order_key(&self, board: &Board, m: Move, tt_move: Move, counter: Move, ply: usize) -> i32 {
@@ -316,6 +302,120 @@ impl Heuristics {
         } else {
             self.history[board.side_to_move.index()][m.from_sq() as usize][m.to_sq() as usize]
                 + 2 * self.cont_score(board, ply, m)
+        }
+    }
+}
+
+// Stages of `MovePicker`.
+const PICK_TT: u8 = 0;
+const PICK_GEN_CAPTURES: u8 = 1;
+const PICK_CAPTURES: u8 = 2;
+const PICK_GEN_QUIETS: u8 = 3;
+const PICK_QUIETS: u8 = 4;
+const PICK_BAD_CAPTURES: u8 = 5;
+
+/// Staged move ordering for `alpha_beta`: the TT move, captures with SEE ≥ 0 by MVV-LVA, quiet
+/// moves by `order_key` (killers, counter move, history), then the losing captures. With fixed
+/// heuristics this is the order of sorting all legal moves by `order_key` (ties by the move),
+/// but the quiet moves are generated and scored only once no capture has cut, SEE runs only
+/// for the captures reached, and each move is selected instead of sorting the whole list.
+struct MovePicker {
+    stage: u8,
+    /// Legal TT move, searched first (NULL if none).
+    tt_move: Move,
+    counter: Move,
+    list: MoveList,
+    keys: [i32; 256],
+    next: usize,
+    bad: MoveList,
+    bad_next: usize,
+}
+
+impl MovePicker {
+    fn new(tt_move: Move, counter: Move) -> Self {
+        Self {
+            stage: PICK_TT,
+            tt_move,
+            counter,
+            list: MoveList::new(),
+            keys: [0; 256],
+            next: 0,
+            bad: MoveList::new(),
+            bad_next: 0,
+        }
+    }
+
+    /// Drops the TT move from the freshly generated list and scores the rest.
+    fn score(&mut self, key: impl Fn(Move) -> i32) {
+        let mut n = 0;
+        for i in 0..self.list.count {
+            let m = self.list.moves[i];
+            if m != self.tt_move {
+                self.list.moves[n] = m;
+                self.keys[n] = key(m);
+                n += 1;
+            }
+        }
+        self.list.count = n;
+        self.next = 0;
+    }
+
+    /// The best remaining move of the list by (key, move), moved to the front.
+    fn select(&mut self) -> Option<Move> {
+        if self.next >= self.list.count {
+            return None;
+        }
+        let mut best = self.next;
+        for j in self.next + 1..self.list.count {
+            if (self.keys[j], self.list.moves[j].0) > (self.keys[best], self.list.moves[best].0) {
+                best = j;
+            }
+        }
+        self.list.moves.swap(self.next, best);
+        self.keys.swap(self.next, best);
+        self.next += 1;
+        Some(self.list.moves[self.next - 1])
+    }
+
+    fn next(&mut self, board: &Board, heur: &Heuristics, ply: usize) -> Option<Move> {
+        loop {
+            match self.stage {
+                PICK_TT => {
+                    self.stage = PICK_GEN_CAPTURES;
+                    if self.tt_move != Move::NULL {
+                        return Some(self.tt_move);
+                    }
+                }
+                PICK_GEN_CAPTURES => {
+                    self.list.clear();
+                    board.generate_captures(&mut self.list);
+                    self.score(|m| mvv_lva(board, m));
+                    self.stage = PICK_CAPTURES;
+                }
+                // Captures by MVV-LVA; a losing one (SEE < 0) waits until after the quiet moves.
+                PICK_CAPTURES => match self.select() {
+                    Some(m) if see_ge(board, m, 0) => return Some(m),
+                    Some(m) => self.bad.push(m),
+                    None => self.stage = PICK_GEN_QUIETS,
+                },
+                PICK_GEN_QUIETS => {
+                    self.list.clear();
+                    board.generate_quiet_moves(&mut self.list);
+                    let (tt_move, counter) = (self.tt_move, self.counter);
+                    self.score(|m| heur.order_key(board, m, tt_move, counter, ply));
+                    self.stage = PICK_QUIETS;
+                }
+                PICK_QUIETS => match self.select() {
+                    Some(m) => return Some(m),
+                    None => self.stage = PICK_BAD_CAPTURES,
+                },
+                // Already in order: they were set aside in MVV-LVA order.
+                _ => {
+                    let m = *self.bad.as_slice().get(self.bad_next)?;
+                    self.bad_next += 1;
+                    return Some(m);
+                }
+            }
         }
     }
 }
@@ -445,42 +545,18 @@ fn alpha_beta(
     // A legal TT move is searched before the other moves are generated: it often cuts at once.
     let tt_first = tt_move != Move::NULL && board.is_legal(tt_move);
     let counter = ctx.heur.counter_slot(board, ply).map_or(Move::NULL, |c| *c);
-    let mut moves = MoveList::new();
-    if tt_first {
-        moves.push(tt_move);
-    } else {
-        board.generate_legal_moves(&mut moves);
-        if moves.is_empty() {
-            if board.is_in_check() {
-                return -MATE_SCORE + (ply as i32);
-            } else {
-                return draw_score(ply, ctx); // Stalemate
-            }
-        }
-        ctx.heur.sort_moves(board, &mut moves, 0, tt_move, counter, ply);
-    }
+    let mut picker = MovePicker::new(if tt_first { tt_move } else { Move::NULL }, counter);
 
     let mut best_move = Move::NULL;
     let mut best_score = -MATE_SCORE;
     let pv_node = beta - alpha > 1;
     let mut tried_quiets = [Move::NULL; 64];
     let mut quiets_tried = 0;
-    for i in 0.. {
-        // The TT move searched first did not cut: now the rest, without it.
-        if i == 1 && tt_first {
-            let mut all = MoveList::new();
-            board.generate_legal_moves(&mut all);
-            for &m in all.as_slice() {
-                if m != tt_move {
-                    moves.push(m);
-                }
-            }
-            ctx.heur.sort_moves(board, &mut moves, 1, tt_move, counter, ply);
-        }
-        if i >= moves.len() {
-            break;
-        }
-        let m = moves.moves[i];
+    let mut picked = 0;
+    while let Some(m) = picker.next(board, ctx.heur, ply) {
+        // Index of the move in the ordered list (pruned and excluded moves count too).
+        let i = picked;
+        picked += 1;
         if m == excluded {
             continue;
         }
@@ -579,6 +655,9 @@ fn alpha_beta(
             alpha = score;
             best_move = m;
         }
+    }
+    if picked == 0 {
+        return if in_check { -MATE_SCORE + ply as i32 } else { draw_score(ply, ctx) }; // mate or stalemate
     }
     // Every move pruned: fall back to the fail-hard bound.
     if best_score == -MATE_SCORE {
@@ -1088,6 +1167,63 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With fixed heuristics the staged picker yields exactly the legal moves sorted by
+    /// `order_key` (TT move first, ties by the move), each once: random positions, random
+    /// history, continuation history, killers, counter and TT moves.
+    #[test]
+    fn move_picker_matches_full_sort() {
+        use crate::board::zobrist::SplitMix64;
+        let starts = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        ];
+        let mut rng = SplitMix64::new(0x9C4E_D5EE);
+        let mut heur = Heuristics::new();
+        let ply = 2;
+        let mut checked = 0;
+        while checked < 20_000 {
+            let mut board = Board::from_fen(starts[(rng.next_u64() % starts.len() as u64) as usize]).unwrap();
+            for _ in 0..150 {
+                let mut all = MoveList::new();
+                board.generate_legal_moves(&mut all);
+                if all.is_empty() {
+                    break;
+                }
+                let pick = |rng: &mut SplitMix64, n: usize| all.as_slice()[(rng.next_u64() % n as u64) as usize];
+                for h in heur.history.iter_mut().flatten().flatten() {
+                    *h = (rng.next_u64() % (2 * HIST_MAX as u64 + 1)) as i32 - HIST_MAX;
+                }
+                for c in heur.cont.iter_mut().step_by(7) {
+                    *c = (rng.next_u64() % (2 * CONT_MAX as u64 + 1)) as i32 - CONT_MAX;
+                }
+                for back in 1..=2 {
+                    heur.piece_at_ply[ply - back] = (rng.next_u64() % 13) as usize % 12;
+                    heur.moves_at[ply - back] = Move::new(0, (rng.next_u64() % 64) as u8, Move::QUIET);
+                }
+                let n = all.len();
+                heur.killers[ply] = [pick(&mut rng, n), pick(&mut rng, n)];
+                let counter = pick(&mut rng, n);
+                let tt_move = if rng.next_u64().is_multiple_of(4) { Move::NULL } else { pick(&mut rng, n) };
+
+                let mut want: Vec<Move> = all.as_slice().iter().copied().filter(|&m| m != tt_move).collect();
+                want.sort_unstable_by_key(|&m| std::cmp::Reverse((heur.order_key(&board, m, tt_move, counter, ply), m.0)));
+                if tt_move != Move::NULL {
+                    want.insert(0, tt_move);
+                }
+                let mut picker = MovePicker::new(tt_move, counter);
+                let mut got = Vec::new();
+                while let Some(m) = picker.next(&board, &heur, ply) {
+                    got.push(m);
+                }
+                assert_eq!(got, want, "{}", board.to_fen());
+                checked += 1;
+                board.make_move(all.as_slice()[(rng.next_u64() % n as u64) as usize]);
+            }
+        }
+    }
 
     #[test]
     fn test_format_score() {

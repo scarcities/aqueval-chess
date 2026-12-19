@@ -83,3 +83,49 @@ fn is_legal_matches_the_legal_move_list() {
         }
     }
 }
+
+/// Captures and quiet moves (staged move generation in the main search) split the legal
+/// moves by `is_capture`: same moves, same order within each part, none twice, in check too.
+fn check_split(board: &Board) {
+    let mut all = MoveList::new();
+    board.generate_legal_moves(&mut all);
+    let (mut caps, mut quiets) = (MoveList::new(), MoveList::new());
+    board.generate_captures(&mut caps);
+    board.generate_quiet_moves(&mut quiets);
+    let want_caps: Vec<_> = all.as_slice().iter().copied().filter(|m| m.is_capture()).collect();
+    let want_quiets: Vec<_> = all.as_slice().iter().copied().filter(|m| !m.is_capture()).collect();
+    assert_eq!(caps.as_slice(), want_caps.as_slice(), "{}", board.to_fen());
+    assert_eq!(quiets.as_slice(), want_quiets.as_slice(), "{}", board.to_fen());
+    let mut seen: Vec<u16> = all.as_slice().iter().map(|m| m.0).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), all.len(), "duplicate move in {}", board.to_fen());
+}
+
+#[test]
+fn captures_and_quiets_split_the_legal_moves() {
+    let starts = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        "8/8/8/2k5/3Pp3/8/8/4K2R b K d3 0 1",
+    ];
+    let mut rng = SplitMix64::new(0x57A6_ED00);
+    let mut checked = 0;
+    while checked < 100_000 {
+        let mut board = Board::from_fen(starts[(rng.next_u64() % starts.len() as u64) as usize]).unwrap();
+        for _ in 0..200 {
+            check_split(&board);
+            checked += 1;
+            let mut moves = MoveList::new();
+            board.generate_legal_moves(&mut moves);
+            if moves.is_empty() {
+                break;
+            }
+            board.make_move(moves.as_slice()[(rng.next_u64() % moves.len() as u64) as usize]);
+        }
+    }
+}

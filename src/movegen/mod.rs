@@ -10,6 +10,14 @@ use crate::movegen::magics::{get_bishop_attacks, get_queen_attacks, get_rook_att
 use crate::movegen::types::{Move, MoveList};
 use crate::types::{Bitboard, Color, PieceType};
 
+
+// Move kinds `generate` lists (const parameter).
+const GEN_ALL: u8 = 0;
+/// Captures plus non-capturing queen and knight promotions (quiescence).
+const GEN_NOISY: u8 = 1;
+const GEN_CAPTURES: u8 = 2;
+const GEN_QUIETS: u8 = 3;
+
 impl Board {
     /// Whether the side to move can legally take en passant on `ep`: some pawn beside the
     /// double-pushed one takes without leaving its king in check. Only then is `ep` part of the
@@ -75,13 +83,25 @@ impl Board {
     }
 
     pub fn generate_legal_moves(&self, moves: &mut MoveList) {
-        self.generate::<false>(moves);
+        self.generate::<GEN_ALL>(moves);
     }
 
     /// The legal moves quiescence searches when not in check: captures (en passant included)
     /// and queen or knight promotions, in the order `generate_legal_moves` lists them.
     pub fn generate_noisy_moves(&self, moves: &mut MoveList) {
-        self.generate::<true>(moves);
+        self.generate::<GEN_NOISY>(moves);
+    }
+
+    /// Every legal capture (en passant and capturing promotions to any piece included).
+    /// With `generate_quiet_moves` it splits `generate_legal_moves` by `Move::is_capture`.
+    pub fn generate_captures(&self, moves: &mut MoveList) {
+        self.generate::<GEN_CAPTURES>(moves);
+    }
+
+    /// Every legal move that captures nothing: quiet moves, pawn pushes, castling and
+    /// non-capturing promotions to any piece.
+    pub fn generate_quiet_moves(&self, moves: &mut MoveList) {
+        self.generate::<GEN_QUIETS>(moves);
     }
 
     /// Whether the king has a legal move to an empty square (quiescence stalemate test: then
@@ -160,7 +180,10 @@ impl Board {
         (attackers & them_occ & !to_bb).is_empty()
     }
 
-    fn generate<const NOISY: bool>(&self, moves: &mut MoveList) {
+    fn generate<const MODE: u8>(&self, moves: &mut MoveList) {
+        let quiets = MODE == GEN_ALL || MODE == GEN_QUIETS; // non-capturing moves of every kind
+        let captures = MODE != GEN_QUIETS;
+        let qn_promos = MODE != GEN_CAPTURES; // non-capturing queen and knight promotions
         let us = self.side_to_move;
         let them = !us;
         let ksq = self.king_square(us);
@@ -184,7 +207,11 @@ impl Board {
         // 2. Generate King moves
         let king_vacated_occ = occ ^ Bitboard::from_sq(ksq);
         // Squares the pieces (not pawns) may move to: everything, or only captures.
-        let piece_targets = if NOISY { them_occ } else { !us_occ };
+        let piece_targets = match MODE {
+            GEN_ALL => !us_occ,
+            GEN_QUIETS => !occ,
+            _ => them_occ,
+        };
         let king_targets = get_king_attacks(ksq) & piece_targets;
         for to in king_targets {
             if !self.is_square_attacked_by(to, them, king_vacated_occ) {
@@ -210,7 +237,7 @@ impl Board {
         };
 
         // 4. Castling moves (only when not in check)
-        if num_checkers == 0 && !NOISY {
+        if num_checkers == 0 && quiets {
             if us == Color::White {
                 // White Kingside: E1(4) -> G1(6), Rook H1(7) -> F1(5)
                 if self.castling_rights & WHITE_OO != 0 {
@@ -304,26 +331,26 @@ impl Board {
 
             if us == Color::White {
                 let to = from + 8;
-                if !occ.contains(to) {
+                if qn_promos && !occ.contains(to) {
                     if valid_targets.contains(to) {
                         if to >= 56 {
                             moves.push(Move::new(from, to, Move::PROMO_QUEEN));
-                            if !NOISY {
+                            if quiets {
                                 moves.push(Move::new(from, to, Move::PROMO_ROOK));
                                 moves.push(Move::new(from, to, Move::PROMO_BISHOP));
                             }
                             moves.push(Move::new(from, to, Move::PROMO_KNIGHT));
-                        } else if !NOISY {
+                        } else if quiets {
                             moves.push(Move::new(from, to, Move::QUIET));
                         }
                     }
                     // Double push
-                    if !NOISY && from / 8 == 1 && !occ.contains(from + 16) && valid_targets.contains(from + 16) {
+                    if quiets && from / 8 == 1 && !occ.contains(from + 16) && valid_targets.contains(from + 16) {
                         moves.push(Move::new(from, from + 16, Move::DOUBLE_PAWN_PUSH));
                     }
                 }
                 // Captures
-                let caps = get_pawn_attacks(Color::White, from) & them_occ & valid_targets;
+                let caps = if captures { get_pawn_attacks(Color::White, from) & them_occ & valid_targets } else { Bitboard::EMPTY };
                 for to in caps {
                     if to >= 56 {
                         moves.push(Move::new(from, to, Move::PROMO_CAP_QUEEN));
@@ -336,26 +363,26 @@ impl Board {
                 }
             } else {
                 let to = from - 8;
-                if !occ.contains(to) {
+                if qn_promos && !occ.contains(to) {
                     if valid_targets.contains(to) {
                         if to <= 7 {
                             moves.push(Move::new(from, to, Move::PROMO_QUEEN));
-                            if !NOISY {
+                            if quiets {
                                 moves.push(Move::new(from, to, Move::PROMO_ROOK));
                                 moves.push(Move::new(from, to, Move::PROMO_BISHOP));
                             }
                             moves.push(Move::new(from, to, Move::PROMO_KNIGHT));
-                        } else if !NOISY {
+                        } else if quiets {
                             moves.push(Move::new(from, to, Move::QUIET));
                         }
                     }
                     // Double push
-                    if !NOISY && from / 8 == 6 && !occ.contains(from - 16) && valid_targets.contains(from - 16) {
+                    if quiets && from / 8 == 6 && !occ.contains(from - 16) && valid_targets.contains(from - 16) {
                         moves.push(Move::new(from, from - 16, Move::DOUBLE_PAWN_PUSH));
                     }
                 }
                 // Captures
-                let caps = get_pawn_attacks(Color::Black, from) & them_occ & valid_targets;
+                let caps = if captures { get_pawn_attacks(Color::Black, from) & them_occ & valid_targets } else { Bitboard::EMPTY };
                 for to in caps {
                     if to <= 7 {
                         moves.push(Move::new(from, to, Move::PROMO_CAP_QUEEN));
@@ -370,7 +397,7 @@ impl Board {
         }
 
         // 7. En Passant
-        if let Some(ep_sq) = self.ep_square {
+        if let Some(ep_sq) = self.ep_square.filter(|_| captures) {
             let victim_sq = if us == Color::White { ep_sq - 8 } else { ep_sq + 8 };
             let candidate_pawns = get_pawn_attacks(!us, ep_sq) & self.pieces[PieceType::Pawn.index()] & us_occ;
 

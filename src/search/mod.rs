@@ -313,6 +313,8 @@ const PICK_CAPTURES: u8 = 2;
 const PICK_GEN_QUIETS: u8 = 3;
 const PICK_QUIETS: u8 = 4;
 const PICK_BAD_CAPTURES: u8 = 5;
+/// Moves `MovePicker::select` picks one by one before sorting the rest of a list.
+const SELECT_THEN_SORT: usize = 3;
 
 /// Staged move ordering for `alpha_beta`: the TT move, captures with SEE ≥ 0 by MVV-LVA, quiet
 /// moves by `order_key` (killers, counter move, history), then the losing captures. With fixed
@@ -325,8 +327,11 @@ struct MovePicker {
     tt_move: Move,
     counter: Move,
     list: MoveList,
-    keys: [i32; 256],
+    /// Ordering key and move in one number, `key << 16 | move`: compares like (key, move).
+    keys: [i64; 256],
     next: usize,
+    /// Moves selected from the current list; past `SELECT_THEN_SORT` the rest is sorted once.
+    picked_here: usize,
     bad: MoveList,
     bad_next: usize,
 }
@@ -340,6 +345,7 @@ impl MovePicker {
             list: MoveList::new(),
             keys: [0; 256],
             next: 0,
+            picked_here: 0,
             bad: MoveList::new(),
             bad_next: 0,
         }
@@ -352,29 +358,37 @@ impl MovePicker {
             let m = self.list.moves[i];
             if m != self.tt_move {
                 self.list.moves[n] = m;
-                self.keys[n] = key(m);
+                self.keys[n] = (i64::from(key(m)) << 16) | i64::from(m.0);
                 n += 1;
             }
         }
         self.list.count = n;
         self.next = 0;
+        self.picked_here = 0;
     }
 
-    /// The best remaining move of the list by (key, move), moved to the front.
+    /// The best remaining move of the list by (key, move). The first few are selected (a cut
+    /// often comes early); once more are needed, the rest is sorted in one go (selecting every
+    /// move would be quadratic at nodes that search them all).
     fn select(&mut self) -> Option<Move> {
-        if self.next >= self.list.count {
+        let (next, n) = (self.next, self.list.count);
+        if next >= n {
             return None;
         }
-        let mut best = self.next;
-        for j in self.next + 1..self.list.count {
-            if (self.keys[j], self.list.moves[j].0) > (self.keys[best], self.list.moves[best].0) {
-                best = j;
+        if self.picked_here < SELECT_THEN_SORT {
+            let mut best = next;
+            for j in next + 1..n {
+                if self.keys[j] > self.keys[best] {
+                    best = j;
+                }
             }
+            self.keys.swap(next, best);
+        } else if self.picked_here == SELECT_THEN_SORT {
+            self.keys[next..n].sort_unstable_by(|a, b| b.cmp(a));
         }
-        self.list.moves.swap(self.next, best);
-        self.keys.swap(self.next, best);
+        self.picked_here += 1;
         self.next += 1;
-        Some(self.list.moves[self.next - 1])
+        Some(Move(self.keys[next] as u16))
     }
 
     fn next(&mut self, board: &Board, heur: &Heuristics, ply: usize) -> Option<Move> {

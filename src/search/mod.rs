@@ -5,6 +5,7 @@ pub mod time;
 pub mod see;
 pub mod tt;
 
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -328,7 +329,7 @@ struct MovePicker {
     counter: Move,
     list: MoveList,
     /// Ordering key and move in one number, `key << 16 | move`: compares like (key, move).
-    keys: [i64; 256],
+    keys: [MaybeUninit<i64>; 256],
     next: usize,
     /// Moves selected from the current list; past `SELECT_THEN_SORT` the rest is sorted once.
     picked_here: usize,
@@ -343,7 +344,8 @@ impl MovePicker {
             tt_move,
             counter,
             list: MoveList::new(),
-            keys: [0; 256],
+            // Only `keys[..list.count]` is read, always after `score` wrote it.
+            keys: [MaybeUninit::uninit(); 256],
             next: 0,
             picked_here: 0,
             bad: MoveList::new(),
@@ -354,15 +356,16 @@ impl MovePicker {
     /// Drops the TT move from the freshly generated list and scores the rest.
     fn score(&mut self, key: impl Fn(Move) -> i32) {
         let mut n = 0;
-        for i in 0..self.list.count {
-            let m = self.list.moves[i];
+        let moves = self.list.as_mut_slice();
+        for i in 0..moves.len() {
+            let m = moves[i];
             if m != self.tt_move {
-                self.list.moves[n] = m;
-                self.keys[n] = (i64::from(key(m)) << 16) | i64::from(m.0);
+                moves[n] = m;
+                self.keys[n].write((i64::from(key(m)) << 16) | i64::from(m.0));
                 n += 1;
             }
         }
-        self.list.count = n;
+        self.list.truncate(n);
         self.next = 0;
         self.picked_here = 0;
     }
@@ -375,20 +378,22 @@ impl MovePicker {
         if next >= n {
             return None;
         }
+        // SAFETY: `score` wrote keys[..n] for the current list.
+        let keys = unsafe { std::slice::from_raw_parts_mut(self.keys.as_mut_ptr().cast::<i64>(), n) };
         if self.picked_here < SELECT_THEN_SORT {
             let mut best = next;
             for j in next + 1..n {
-                if self.keys[j] > self.keys[best] {
+                if keys[j] > keys[best] {
                     best = j;
                 }
             }
-            self.keys.swap(next, best);
+            keys.swap(next, best);
         } else if self.picked_here == SELECT_THEN_SORT {
-            self.keys[next..n].sort_unstable_by(|a, b| b.cmp(a));
+            keys[next..n].sort_unstable_by(|a, b| b.cmp(a));
         }
         self.picked_here += 1;
         self.next += 1;
-        Some(Move(self.keys[next] as u16))
+        Some(Move(keys[next] as u16))
     }
 
     fn next(&mut self, board: &Board, heur: &Heuristics, ply: usize) -> Option<Move> {
@@ -859,7 +864,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         _ if noisy(m) => mvv_lva(board, *m) + if m.is_capture() { 0 } else { 1000 },
         _ => i32::MIN,
     };
-    let list = &mut moves.moves[..moves.count];
+    let list = moves.as_mut_slice();
     // Ties broken by the move itself, so the order never depends on what else the list holds.
     list.sort_unstable_by_key(|m| std::cmp::Reverse((order(m), m.0)));
 

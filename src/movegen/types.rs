@@ -1,3 +1,4 @@
+use std::mem::MaybeUninit;
 use std::fmt;
 use std::ops::Deref;
 use crate::types::{PieceType, Square};
@@ -124,9 +125,11 @@ impl fmt::Display for Move {
     }
 }
 
+/// Fixed-capacity move list. The slots past `count` are never read, so they are left
+/// uninitialised: zeroing 256 moves per list (several lists per node) showed up in profiles.
 #[derive(Copy, Clone)]
 pub struct MoveList {
-    pub moves: [Move; 256],
+    moves: [MaybeUninit<Move>; 256],
     pub count: usize,
 }
 
@@ -134,7 +137,7 @@ impl MoveList {
     #[inline(always)]
     pub fn new() -> Self {
         Self {
-            moves: [Move::NULL; 256],
+            moves: [MaybeUninit::uninit(); 256],
             count: 0,
         }
     }
@@ -142,7 +145,7 @@ impl MoveList {
     #[inline(always)]
     pub fn push(&mut self, m: Move) {
         // Bounds-checked: a list reused without clearing panics instead of writing past the end.
-        self.moves[self.count] = m;
+        self.moves[self.count].write(m);
         self.count += 1;
     }
 
@@ -163,7 +166,20 @@ impl MoveList {
 
     #[inline(always)]
     pub fn as_slice(&self) -> &[Move] {
-        &self.moves[..self.count]
+        // SAFETY: the first `count` slots were written by `push` or `as_mut_slice` users.
+        unsafe { std::slice::from_raw_parts(self.moves.as_ptr().cast::<Move>(), self.count) }
+    }
+
+    #[inline(always)]
+    pub fn as_mut_slice(&mut self) -> &mut [Move] {
+        // SAFETY: as in `as_slice`.
+        unsafe { std::slice::from_raw_parts_mut(self.moves.as_mut_ptr().cast::<Move>(), self.count) }
+    }
+
+    /// Keeps the first `n` moves (`n` ≤ `len`).
+    #[inline(always)]
+    pub fn truncate(&mut self, n: usize) {
+        self.count = self.count.min(n);
     }
 }
 
@@ -178,7 +194,7 @@ impl Deref for MoveList {
     type Target = [Move];
     #[inline(always)]
     fn deref(&self) -> &Self::Target {
-        &self.moves[..self.count]
+        self.as_slice()
     }
 }
 

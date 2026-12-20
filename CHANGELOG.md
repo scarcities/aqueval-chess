@@ -6,6 +6,11 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: staged move picker (bench 394799 → 394306; handcrafted build 731854 → 732036)
+- `alpha_beta` no longer generates and sorts every move up front: TT move, then captures by MVV-LVA with SEE computed only when a capture is reached (losing ones wait), then quiet moves, generated and scored (killers, counter move, history) only once no capture has cut, then the losing captures. Moves are selected; after three selections the rest of a list is sorted once. New generators `generate_captures` / `generate_quiet_moves` split the legal list by capture (tested on 100k positions). For fixed heuristics the order equals the old full sort (randomized test); the bench changes because quiet moves are scored later, with history updated by the capture subtrees.
+- nps on bench (one pinned core, 20 alternating runs): +9 % median vs main cbf6a32.
+- SPRT 8+0.08 [0, 10] vs main cbf6a32: +19.2 ± 11.3 Elo, H1 after 1434 games; confirmed at 20+0.2 (concurrency 6): +14.6 ± 9.3 Elo, H1 after 1734 games (2026-12-20). No time losses.
+
 ### Search: TT move before move generation, move order ties broken by the move (bench 385926 → 394799; handcrafted build 573148 → 731854)
 - A legal TT move (checked with `Board::is_legal`, covered by a randomized test against the legal move list) is searched before the remaining moves are generated, so a TT cutoff skips move generation. Ties in the main search's move order are broken by the move, so the order no longer depends on generation order. Roughly +20 % nps, measured under load, not on an idle machine; at equal time about +0.15 plies deeper on average (+0.07 early, +0.20 late in the game).
 - SPRT 8+0.08 [0, 10] vs main 458b099: +10.8 ± 7.9 Elo (nElo +17.5 ± 12.7), H1 after 2858 games, 0 time losses (2026-12-19). Before on the r60 base (r56, without TT buckets): +7.6 ± 6.0 Elo, H1 after 4984 games.

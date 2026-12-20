@@ -616,6 +616,7 @@ fn alpha_beta(
         }
         ctx.heur.record(board, ply, m);
         let undo = ctx.eval.make_move(board, m);
+        ctx.tt.prefetch(board.zobrist_hash());
         // Futility pruning: at frontier null-window nodes whose static eval is far below
         // alpha, quiet moves that do not give check cannot catch up.
         if prunable
@@ -871,6 +872,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
             continue;
         }
         let undo = ctx.eval.make_move(board, m);
+        ctx.tt.prefetch(board.zobrist_hash());
         let score = -quiescence(board, ply + 1, -beta, -alpha, ctx);
         ctx.eval.unmake_move(board, m, &undo);
 

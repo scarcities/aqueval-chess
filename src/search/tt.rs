@@ -69,6 +69,20 @@ impl TranspositionTable {
         ((key as u128 * self.buckets.len() as u128) >> 64) as usize
     }
 
+    /// Starts loading the bucket of `key` into the cache, so the child's probe right after a
+    /// move does not stall on main memory (the TT probe was ~12 % of bench time).
+    #[inline(always)]
+    pub fn prefetch(&self, key: u64) {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: a prefetch hint never faults; the pointer is in bounds.
+        unsafe {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            _mm_prefetch::<_MM_HINT_T0>(self.buckets.as_ptr().add(self.index(key)) as *const i8);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = key;
+    }
+
     #[inline(always)]
     pub fn probe(&self, key: u64, ply: usize) -> Option<TtEntry> {
         let b = &self.buckets[self.index(key)].0;

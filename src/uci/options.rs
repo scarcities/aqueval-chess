@@ -71,6 +71,8 @@ impl UciOptions {
             "usennue" => {
                 crate::nnue::set_enabled(value.is_some_and(|v| v.trim().eq_ignore_ascii_case("true")));
             }
+            #[cfg(feature = "tune")]
+            other if value.and_then(|v| v.trim().parse::<i32>().ok()).is_some_and(|v| crate::search::params::set(other, v)) => {}
             _ => {
                 // Ignore unknown options gracefully per UCI specification
             }
@@ -90,6 +92,10 @@ impl UciOptions {
         {
             writeln!(writer, "option name EvalFile type string default <embedded>")?;
             writeln!(writer, "option name UseNNUE type check default true")?;
+        }
+        #[cfg(feature = "tune")]
+        for (name, def, min, max) in crate::search::params::LIST {
+            writeln!(writer, "option name {name} type spin default {def} min {min} max {max}")?;
         }
         Ok(())
     }

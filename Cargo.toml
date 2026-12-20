@@ -18,6 +18,8 @@ path = "src/main.rs"
 # Other net: `EVALFILE=<path> cargo build --release`. Handcrafted eval only: `--no-default-features`.
 default = ["nnue"]
 nnue = []
+# Search constants as UCI options for SPSA tuning (src/search/params.rs); never in a release.
+tune = []
 
 [dependencies]
 

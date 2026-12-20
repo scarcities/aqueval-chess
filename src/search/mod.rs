@@ -4,6 +4,8 @@ mod lmr;
 pub mod time;
 pub mod see;
 pub mod tt;
+pub mod params;
+use params as tp;
 
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -211,7 +213,7 @@ impl Heuristics {
             self.killers[ply][1] = self.killers[ply][0];
             self.killers[ply][0] = m;
         }
-        let bonus = (16 * depth * depth).min(1200) as i32;
+        let bonus = (tp::HIST_MUL() * (depth * depth) as i32).min(tp::HIST_MAX());
         for &q in tried {
             let b = if q == m { bonus } else { -bonus };
             let h = &mut self.history[side][q.from_sq() as usize][q.to_sq() as usize];
@@ -255,7 +257,7 @@ impl Heuristics {
     /// Rewards the quiet move that failed high and punishes the quiets tried before it,
     /// for the 1-ply and 2-ply continuations.
     fn update_cont(&mut self, board: &Board, ply: usize, best: Move, tried: &[Move], depth: usize) {
-        let bonus = (16 * depth * depth).min(1200) as i32;
+        let bonus = (tp::HIST_MUL() * (depth * depth) as i32).min(tp::HIST_MAX());
         for &m in tried {
             let b = if m == best { bonus } else { -bonus };
             for back in [1, 2] {
@@ -517,7 +519,7 @@ fn alpha_beta(
 
     // Internal iterative reduction: without a TT move this node was never searched (or its
     // move was useless), so search it one ply shallower. Not in a singular search.
-    if tt_move == Move::NULL && excluded == Move::NULL && depth >= 4 {
+    if tt_move == Move::NULL && excluded == Move::NULL && depth >= tp::IIR_DEPTH() as usize {
         depth -= 1;
     }
 
@@ -534,7 +536,7 @@ fn alpha_beta(
             .is_none_or(|e| static_eval > e);
 
     // Reverse futility pruning: near the leaves, a static eval far above beta holds.
-    if prunable && depth <= 6 && beta.abs() < MATE_THRESHOLD && static_eval - 80 * (depth as i32 - improving as i32) >= beta {
+    if prunable && depth <= tp::RFP_DEPTH() as usize && beta.abs() < MATE_THRESHOLD && static_eval - tp::RFP_MARGIN() * (depth as i32 - improving as i32) >= beta {
         return static_eval;
     }
 
@@ -548,7 +550,7 @@ fn alpha_beta(
         && static_eval >= beta
         && beta > -MATE_THRESHOLD
     {
-        let r = 3 + depth / 4;
+        let r = 3 + depth / tp::NMP_DIV() as usize;
         board.make_null_move();
         ctx.heur.null_at[ply] = true;
         ctx.heur.record(board, ply, Move::NULL);
@@ -586,13 +588,13 @@ fn alpha_beta(
         let mut extension = 0;
         if let Some(e) = tt_entry.filter(|_| m == tt_move && ply > 0 && excluded == Move::NULL) {
             let tt_score = e.score as i32;
-            if depth >= 8
+            if depth >= tp::SE_DEPTH() as usize
                 && ply < 2 * ctx.root_depth
                 && e.depth as usize + 3 >= depth
                 && e.bound != Bound::Upper
                 && tt_score.abs() < MATE_THRESHOLD
             {
-                let singular_beta = tt_score - 2 * depth as i32;
+                let singular_beta = tt_score - tp::SE_MARGIN() * depth as i32;
                 ctx.heur.excluded[ply] = m;
                 let v = alpha_beta(board, (depth - 1) / 2, ply, singular_beta - 1, singular_beta, cut_node, ctx);
                 ctx.heur.excluded[ply] = Move::NULL;
@@ -611,12 +613,12 @@ fn alpha_beta(
         let quiet = !m.is_capture() && m.promotion_piece().is_none() && !ctx.heur.killers[ply].contains(&m);
         // Late move pruning: at shallow null-window nodes skip quiet moves after the first
         // (3 + depth²) / 2, or 3 + depth² when the position is improving.
-        if prunable && depth <= 6 && quiet && alpha > -MATE_THRESHOLD && i >= (3 + depth * depth) / (2 - improving as usize) {
+        if prunable && depth <= tp::LMP_DEPTH() as usize && quiet && alpha > -MATE_THRESHOLD && i >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize) {
             continue;
         }
         // SEE pruning: at shallow null-window nodes skip moves that lose too much material.
-        if prunable && i > 0 && depth <= 6 && alpha > -MATE_THRESHOLD {
-            let margin = if m.is_capture() { -100 } else { -50 } * depth as i32;
+        if prunable && i > 0 && depth <= tp::SEE_DEPTH() as usize && alpha > -MATE_THRESHOLD {
+            let margin = if m.is_capture() { tp::SEE_CAPTURE() } else { tp::SEE_QUIET() } * depth as i32;
             if !see_ge(board, m, margin) {
                 continue;
             }
@@ -627,11 +629,11 @@ fn alpha_beta(
         // Futility pruning: at frontier null-window nodes whose static eval is far below
         // alpha, quiet moves that do not give check cannot catch up.
         if prunable
-            && depth <= 4
+            && depth <= tp::FUT_DEPTH() as usize
             && i > 0
             && quiet
             && alpha > -MATE_THRESHOLD
-            && static_eval + 80 * depth as i32 + if improving { 80 } else { 40 } <= alpha
+            && static_eval + tp::FUT_MARGIN() * depth as i32 + if improving { tp::FUT_IMPROVING() } else { tp::FUT_OTHER() } <= alpha
             && !board.is_in_check()
         {
             ctx.eval.unmake_move(board, m, &undo);
@@ -1035,7 +1037,7 @@ pub fn search(
     for current_depth in 1..=max_depth {
         // Aspiration window around the last score from depth 4; it widens by half on each
         // fail, and a fail-high is re-searched one ply shallower (at most two plies).
-        let mut delta = 20;
+        let mut delta = tp::ASP_DELTA();
         let (mut alpha_w, mut beta_w) = if current_depth >= 4 {
             ((best_score - delta).max(-32000), (best_score + delta).min(32000))
         } else {

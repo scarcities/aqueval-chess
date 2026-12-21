@@ -120,7 +120,9 @@ position must give the same eval. If the start position is far off, the stm/ntm 
   never `board.make_move` or `evaluate` directly.**
 - Build: `cargo build --release` embeds the net named in `build.rs` (`DEFAULT_NET`);
   `EVALFILE=<path> cargo build --release` embeds another one, `make release-hce` builds
-  without NNUE. At run time `setoption name EvalFile value <path>` loads another net.
+  without NNUE. At run time `setoption name EvalFile value <path>` loads another net. If that
+  fails, the next `go`, `bench` or `eval` ends the engine with an error (exit code 1) unless a
+  net has been loaded since.
 - Nets live in `nets/` as `aqueval-gen<N>-<first 8 hex of sha256>.nnue`; CHANGELOG.md says
   which net each build embeds. At ~400 KB a net is a normal commit; once nets grow past a
   few MB they go to GitHub Releases or Git LFS instead.

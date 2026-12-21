@@ -354,6 +354,14 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
         let cmd = all_tokens[cmd_idx];
         let args = &all_tokens[cmd_idx + 1..];
 
+        // Searching on with the previous net would silently test or play the wrong one.
+        if let (Some(e), "go" | "bench" | "eval") = (&options.eval_file_error, cmd) {
+            let mut w = writer.lock().unwrap();
+            let _ = writeln!(w, "info string ERROR: EvalFile could not be loaded ({e}), engine terminates");
+            let _ = w.flush();
+            std::process::exit(1);
+        }
+
         match cmd {
             "uci" => {
                 let mut w = writer.lock().unwrap();

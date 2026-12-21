@@ -355,3 +355,34 @@ fn test_subprocess_command_during_search_still_gets_one_bestmove() {
         assert_eq!(bestmoves, 1, "{go}: expected exactly one bestmove");
     }
 }
+
+/// Feeds `input` to the binary; returns its output and exit code.
+#[cfg(feature = "nnue")]
+fn run_binary(input: &str) -> (String, Option<i32>) {
+    let mut session = UciSession::start();
+    session.send(input);
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut session.reader, &mut out).unwrap();
+    (out, session.child.wait().unwrap().code())
+}
+
+#[cfg(feature = "nnue")]
+#[test]
+fn test_subprocess_unloadable_evalfile_never_searches() {
+    for cmd in ["go depth 1", "bench 1", "eval"] {
+        let (out, code) = run_binary(&format!("setoption name EvalFile value /nonexistent.nnue\n{cmd}"));
+        assert!(out.contains("ERROR: EvalFile could not be loaded"), "{cmd}: {out}");
+        assert!(!out.contains("bestmove") && !out.contains("Nodes searched"), "{cmd}: {out}");
+        assert_eq!(code, Some(1), "{cmd}");
+    }
+}
+
+#[cfg(feature = "nnue")]
+#[test]
+fn test_subprocess_valid_evalfile_clears_the_error() {
+    let mut session = UciSession::start();
+    session.send("setoption name EvalFile value /nonexistent.nnue\nsetoption name EvalFile value <embedded>\ngo depth 1");
+    while !session.read_line().starts_with("bestmove") {}
+    session.send("quit");
+    assert!(session.child.wait().unwrap().success());
+}

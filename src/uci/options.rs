@@ -7,6 +7,8 @@ pub struct UciOptions {
     pub threads: usize,
     pub move_overhead_ms: u64,
     pub contempt: i32,
+    /// Why the last `EvalFile` could not be loaded; cleared by the next one that loads.
+    pub eval_file_error: Option<String>,
 }
 
 impl Default for UciOptions {
@@ -16,6 +18,7 @@ impl Default for UciOptions {
             threads: 1,
             move_overhead_ms: 30,
             contempt: 0,
+            eval_file_error: None,
         }
     }
 }
@@ -58,9 +61,10 @@ impl UciOptions {
             #[cfg(feature = "nnue")]
             "evalfile" => {
                 let path = value.unwrap_or("").trim();
-                return Some(match crate::nnue::load_eval_file(path) {
-                    Ok(()) => format!("NNUE net loaded: {}", if path.is_empty() { "<embedded>" } else { path }),
-                    Err(e) => format!("NNUE net not loaded: {e}"),
+                self.eval_file_error = crate::nnue::load_eval_file(path).err();
+                return Some(match &self.eval_file_error {
+                    None => format!("NNUE net loaded: {}", if path.is_empty() { "<embedded>" } else { path }),
+                    Some(e) => format!("ERROR: NNUE net not loaded: {e}"),
                 });
             }
             #[cfg(feature = "nnue")]

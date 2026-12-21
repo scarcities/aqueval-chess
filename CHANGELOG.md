@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### gen-3 net (bench 394306 → 265744; handcrafted build unchanged, 732036)
+- New default net `nets/aqueval-gen3-566f62ea.nnue`, same architecture (768→256)x2→1 SCReLU and training settings as gen-2 (40 epochs, wdl 0.25). Trained on 221.7 M positions from gen-2 self-play datagen (252.9 M raw, exact duplicates removed), games started from human Lichess opening positions plus random moves, validated on separate games.
+- SPRT 8+0.08 [0, 10] vs main with gen-2: +60.0 ± 21.3 Elo, H1 after 450 games; confirmed at 20+0.2 (concurrency 6): +55.8 ± 19.1 Elo, H1 after 440 games (2026-12-21). No time losses.
+
 ### Search: TT prefetch, move lists left uninitialised (bench 394306 unchanged; handcrafted build 732036 unchanged)
 - After a move is made, the child's TT bucket is prefetched (x86_64 `_mm_prefetch`, a no-op elsewhere), so the probe at the next node finds it in cache more often.
 - `MoveList` and the move picker's key array are no longer zeroed on creation (`MaybeUninit`, about 3 KB per node). `MoveList::count` is private, so only `push`, `clear` and `truncate` change it and every slot below it is written; the slices over the list rely on this. New test for the initialised prefix (push to capacity, reverse, truncate, copy, clear); Miri passes the movegen tests.

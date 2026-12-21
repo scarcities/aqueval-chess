@@ -130,7 +130,8 @@ impl fmt::Display for Move {
 #[derive(Copy, Clone)]
 pub struct MoveList {
     moves: [MaybeUninit<Move>; 256],
-    pub count: usize,
+    // Private: the unsafe slices rely on every slot below `count` having been written.
+    count: usize,
 }
 
 impl MoveList {
@@ -207,6 +208,26 @@ impl fmt::Debug for MoveList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_move_list_initialised_prefix() {
+        let mut l = MoveList::new();
+        for i in 0..256u16 {
+            l.push(Move(i));
+        }
+        assert_eq!(l.len(), 256);
+        assert!(l.iter().enumerate().all(|(i, m)| m.0 == i as u16));
+        l.as_mut_slice().reverse();
+        l.truncate(300);
+        assert_eq!(l.len(), 256);
+        l.truncate(3);
+        assert_eq!(l.as_slice(), &[Move(255), Move(254), Move(253)]);
+        let copy = l;
+        l.clear();
+        assert!(l.is_empty() && l.as_slice().is_empty());
+        l.push(Move(7));
+        assert_eq!((l.as_slice(), copy.len()), (&[Move(7)][..], 3));
+    }
 
     #[test]
     fn test_null_move_uci() {

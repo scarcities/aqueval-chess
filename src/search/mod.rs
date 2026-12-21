@@ -374,7 +374,7 @@ impl MovePicker {
     /// often comes early); once more are needed, the rest is sorted in one go (selecting every
     /// move would be quadratic at nodes that search them all).
     fn select(&mut self) -> Option<Move> {
-        let (next, n) = (self.next, self.list.count);
+        let (next, n) = (self.next, self.list.len());
         if next >= n {
             return None;
         }

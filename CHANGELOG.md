@@ -9,7 +9,7 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 ### Search: TT prefetch, move lists left uninitialised (bench 394306 unchanged; handcrafted build 732036 unchanged)
 - After a move is made, the child's TT bucket is prefetched (x86_64 `_mm_prefetch`, a no-op elsewhere), so the probe at the next node finds it in cache more often.
 - `MoveList` and the move picker's key array are no longer zeroed on creation (`MaybeUninit`, about 3 KB per node). `MoveList::count` is private, so only `push`, `clear` and `truncate` change it and every slot below it is written; the slices over the list rely on this. New test for the initialised prefix (push to capacity, reverse, truncate, copy, clear); Miri passes the movegen tests.
-- nps: each change about +3–4 % on its own (bench, separate measurements); the combination was not measured on an idle machine.
+- nps on bench (one pinned core, 60 alternating runs, idle machine): +6.5 % median vs main b150da4 (+6.1 % in a first set of 20). Each change alone measured about +3–4 %.
 - SPRT 8+0.08 non-regression [−8, 0] vs main: prefetch +5.1 ± 6.6 Elo, H1 after 3484 games; uninitialised lists +9.7 ± 8.6 Elo, H1 after 2192 games. Combined, confirmed at 20+0.2 (concurrency 6) non-regression vs main b150da4: +18.1 ± 10.5 Elo, H1 after 1132 games (2026-12-21). No time losses.
 
 ### Search: staged move picker (bench 394799 → 394306; handcrafted build 731854 → 732036)

@@ -6,6 +6,12 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: TT prefetch, move lists left uninitialised (bench 394306 unchanged; handcrafted build 732036 unchanged)
+- After a move is made, the child's TT bucket is prefetched (x86_64 `_mm_prefetch`, a no-op elsewhere), so the probe at the next node finds it in cache more often.
+- `MoveList` and the move picker's key array are no longer zeroed on creation (`MaybeUninit`, about 3 KB per node). `MoveList::count` is private, so only `push`, `clear` and `truncate` change it and every slot below it is written; the slices over the list rely on this. New test for the initialised prefix (push to capacity, reverse, truncate, copy, clear); Miri passes the movegen tests.
+- nps: each change about +3–4 % on its own (bench, separate measurements); the combination was not measured on an idle machine.
+- SPRT 8+0.08 non-regression [−8, 0] vs main: prefetch +5.1 ± 6.6 Elo, H1 after 3484 games; uninitialised lists +9.7 ± 8.6 Elo, H1 after 2192 games. Combined, confirmed at 20+0.2 (concurrency 6) non-regression vs main b150da4: +18.1 ± 10.5 Elo, H1 after 1132 games (2026-12-21). No time losses.
+
 ### Search: staged move picker (bench 394799 → 394306; handcrafted build 731854 → 732036)
 - `alpha_beta` no longer generates and sorts every move up front: TT move, then captures by MVV-LVA with SEE computed only when a capture is reached (losing ones wait), then quiet moves, generated and scored (killers, counter move, history) only once no capture has cut, then the losing captures. Moves are selected; after three selections the rest of a list is sorted once. New generators `generate_captures` / `generate_quiet_moves` split the legal list by capture (tested on 100k positions). For fixed heuristics the order equals the old full sort (randomized test); the bench changes because quiet moves are scored later, with history updated by the capture subtrees.
 - nps on bench (one pinned core, 20 alternating runs): +9 % median vs main cbf6a32.

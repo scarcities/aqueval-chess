@@ -187,6 +187,12 @@ static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded.nnue
 #[cfg(not(feature = "nnue"))]
 static EMBEDDED: &[u8] = &[];
 
+/// The embedded net file (empty when none was given at build time).
+#[cfg(target_arch = "wasm32")]
+pub fn embedded_bytes() -> &'static [u8] {
+    EMBEDDED
+}
+
 pub fn has_embedded_net() -> bool {
     !EMBEDDED.is_empty()
 }

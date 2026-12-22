@@ -7,3 +7,6 @@ pub mod uci;
 pub mod bench;
 pub mod nnue;
 pub mod datagen;
+
+#[cfg(target_arch = "wasm32")]
+mod web;

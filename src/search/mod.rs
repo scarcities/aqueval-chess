@@ -8,7 +8,11 @@ pub mod tt;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use crate::web::Instant;
 
 use crate::board::Board;
 use crate::movegen::types::{Move, MoveList};

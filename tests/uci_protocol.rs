@@ -386,3 +386,44 @@ fn test_subprocess_valid_evalfile_clears_the_error() {
     session.send("quit");
     assert!(session.child.wait().unwrap().success());
 }
+
+/// Searching on with the old position without a word would look like a normal answer to the new one.
+#[test]
+fn test_bad_position_is_reported() {
+    let out = run_uci_in_process("position fen 8/8/8/8/8/8/8/8 w - - 0 1\nquit\n");
+    assert!(out.contains("info string ERROR: ") && out.contains("previous position kept"), "{out}");
+    let out = run_uci_in_process("position startpos moves e2e4 e7e5 e1e3 g8f6\nquit\n");
+    assert!(out.contains("info string ERROR: illegal move e1e3"), "{out}");
+    let out = run_uci_in_process("position startpos moves e2e4 e7e5\nposition fen 4k3/8/8/8/8/8/8/4K2R w K - 0 1 moves e1g1\nquit\n");
+    assert!(!out.contains("ERROR"), "{out}");
+}
+
+/// The PV starts with the best move, is legal throughout and stops at a draw.
+#[test]
+fn test_pv_line_is_legal() {
+    use aqueval::board::Board;
+    use aqueval::movegen::types::MoveList;
+    for fen in [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/8/4k3/8/8/4K3/4R3/8 w - - 85 80",
+    ] {
+        let mut session = UciSession::start();
+        session.send(&format!("position fen {fen}"));
+        session.send("go depth 9");
+        let (lines, bestmove) = session.read_until_bestmove();
+        session.quit();
+        let pvs: Vec<&str> = lines.iter().filter_map(|l| l.split(" pv ").nth(1)).collect();
+        assert_eq!(pvs.last().unwrap().split(' ').next(), bestmove.split(' ').next());
+        assert!(pvs.iter().any(|pv| pv.contains(' ')), "only single-move PVs: {pvs:?}");
+        for pv in pvs {
+            let mut board = Board::from_fen(fen).unwrap();
+            for mv in pv.split(' ') {
+                assert!(board.halfmove_clock < 100 && !board.is_repetition(), "PV goes on after a draw: {pv}");
+                let mut moves = MoveList::new();
+                board.generate_legal_moves(&mut moves);
+                let m = moves.as_slice().iter().copied().find(|m| m.to_uci() == mv);
+                board.make_move(m.unwrap_or_else(|| panic!("illegal {mv} in PV {pv}")));
+            }
+        }
+    }
+}

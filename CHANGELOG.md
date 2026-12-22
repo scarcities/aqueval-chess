@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### UCI: bad positions are reported, full PV and hashfull in `info` (bench unchanged)
+- `position` with an invalid FEN or an illegal move used to be ignored or cut short without a word, and the next `go` searched another position than the GUI meant. Now an `info string ERROR: …` says what was ignored; the behaviour is otherwise the same.
+- `info` prints the whole principal variation from the TT (legal moves only, ends at a draw) instead of the best move alone, and `hashfull`.
+
 ### UCI: a net that cannot be loaded is an error (bench unchanged)
 - After `setoption name EvalFile` with a file that cannot be loaded, the engine used to go on silently with the previous net. Now the next `go`, `bench` or `eval` prints an error and ends the engine with exit code 1; loading a valid net (or `<embedded>`) first clears the error.
 

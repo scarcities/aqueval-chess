@@ -102,7 +102,9 @@ pub struct SearchInfo {
     pub nodes: u64,
     pub nps: u64,
     pub time_ms: u64,
-    pub pv_move: Move,
+    pub hashfull: u64,
+    /// The best move, then the replies the TT knows.
+    pub pv: Vec<Move>,
 }
 
 struct SearchStats {
@@ -925,7 +927,26 @@ pub fn search_sync(
     search(board, limits, stop_flag, info_callback, &mut TranspositionTable::new(16))
 }
 
-fn report(info_callback: Option<&dyn Fn(&SearchInfo)>, depth: usize, score: i32, pv_move: Move, stats: &SearchStats) {
+/// The best move followed by the TT moves after it: legal moves only, at most `depth`, and none
+/// past a draw (GUIs warn about those).
+fn pv_line(board: &Board, best: Move, depth: usize, tt: &TranspositionTable) -> Vec<Move> {
+    let mut b = board.clone();
+    let mut pv = vec![best];
+    b.make_move(best);
+    while pv.len() < depth && b.halfmove_clock < 100 && !b.is_repetition() && !insufficient_material(&b) {
+        let Some(m) = tt.probe(b.zobrist_hash, 0).map(|e| e.mv).filter(|&m| m != Move::NULL) else { break };
+        let mut moves = MoveList::new();
+        b.generate_legal_moves(&mut moves);
+        if !moves.as_slice().contains(&m) {
+            break;
+        }
+        b.make_move(m);
+        pv.push(m);
+    }
+    pv
+}
+
+fn report(info_callback: Option<&dyn Fn(&SearchInfo)>, depth: usize, score: i32, best: Move, stats: &SearchStats, board: &Board, tt: &TranspositionTable) {
     if let Some(callback) = info_callback {
         let elapsed = stats.start_time.elapsed();
         callback(&SearchInfo {
@@ -934,7 +955,8 @@ fn report(info_callback: Option<&dyn Fn(&SearchInfo)>, depth: usize, score: i32,
             nodes: stats.nodes,
             nps: calculate_nps(stats.nodes, elapsed),
             time_ms: elapsed.as_millis() as u64,
-            pv_move,
+            hashfull: tt.hashfull(),
+            pv: pv_line(board, best, depth, tt),
         });
     }
 }
@@ -1099,7 +1121,7 @@ pub fn search(
                 best_move = m;
                 best_score = score;
                 // The GUI expects bestmove to start the last reported PV.
-                report(info_callback, current_depth, best_score, best_move, &stats);
+                report(info_callback, current_depth, best_score, best_move, &stats, board, tt);
             }
             break;
         }
@@ -1109,7 +1131,7 @@ pub fn search(
         best_score = depth_best_score;
         completed_depth = current_depth;
 
-        report(info_callback, current_depth, best_score, best_move, &stats);
+        report(info_callback, current_depth, best_score, best_move, &stats, board, tt);
 
         // Check node limit
         if let Some(max_nodes) = limits.nodes {

@@ -61,43 +61,40 @@ fn find_legal_move(board: &Board, move_str: &str) -> Option<Move> {
     moves.as_slice().iter().copied().find(|m| m.to_uci() == move_str)
 }
 
-/// Applies a sequence of moves to the board. Invalid moves are ignored/truncated.
-fn apply_moves(board: &mut Board, move_strs: &[&str]) {
+/// Applies a sequence of moves to the board, up to the first illegal one (reported as an error).
+fn apply_moves(board: &mut Board, move_strs: &[&str]) -> Result<(), String> {
     for &m_str in move_strs {
         if let Some(m) = find_legal_move(board, m_str) {
             board.make_move(m);
         } else {
-            break;
+            return Err(format!("illegal move {m_str}, it and all later moves ignored"));
         }
     }
+    Ok(())
 }
 
 /// Parses the `position` command arguments:
 /// `position startpos [moves ...]`
 /// `position fen <fen> [moves ...]`
-fn handle_position(board: &mut Board, tokens: &[&str]) {
+/// An invalid FEN keeps the previous position; the error goes to the GUI, never silently.
+fn handle_position(board: &mut Board, tokens: &[&str]) -> Result<(), String> {
     if tokens.is_empty() {
-        return;
+        return Err("position without startpos or fen, previous position kept".into());
     }
 
     let moves_idx = tokens.iter().position(|&t| t == "moves");
 
     if tokens[0] == "startpos" {
         *board = Board::startpos();
-        if let Some(idx) = moves_idx {
-            apply_moves(board, &tokens[idx + 1..]);
-        }
     } else if tokens[0] == "fen" {
         let fen_end = moves_idx.unwrap_or(tokens.len());
         let fen_tokens = &tokens[1..fen_end];
         let fen_str = fen_tokens.join(" ");
-        if let Ok(new_board) = Board::from_fen(&fen_str) {
-            *board = new_board;
-            if let Some(idx) = moves_idx {
-                apply_moves(board, &tokens[idx + 1..]);
-            }
-        }
+        *board = Board::from_fen(&fen_str).map_err(|e| format!("{e}, previous position kept"))?;
+    } else {
+        return Err(format!("position {}: expected startpos or fen, previous position kept", tokens[0]));
     }
+    moves_idx.map_or(Ok(()), |idx| apply_moves(board, &tokens[idx + 1..]))
 }
 
 /// A time in milliseconds; GUIs send negative clocks after lag, which mean no time left.
@@ -410,7 +407,11 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
             }
             "position" => {
                 stop_search(active_search.take(), &writer);
-                handle_position(&mut board, args);
+                if let Err(e) = handle_position(&mut board, args) {
+                    let mut w = writer.lock().unwrap();
+                    let _ = writeln!(w, "info string ERROR: {e}");
+                    let _ = w.flush();
+                }
             }
             "go" => {
                 stop_search(active_search.take(), &writer);
@@ -447,13 +448,14 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
                             let mut w = thread_writer.lock().unwrap();
                             let _ = writeln!(
                                 w,
-                                "info depth {} score {} nodes {} nps {} time {} pv {}",
+                                "info depth {} score {} nodes {} nps {} hashfull {} time {} pv {}",
                                 info.depth,
                                 info.score_str,
                                 info.nodes,
                                 info.nps,
+                                info.hashfull,
                                 info.time_ms,
-                                info.pv_move.to_uci()
+                                info.pv.iter().map(|m| m.to_uci()).collect::<Vec<_>>().join(" ")
                             );
                             let _ = w.flush();
                         };

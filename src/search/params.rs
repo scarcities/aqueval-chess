@@ -42,27 +42,27 @@ macro_rules! tunables {
 tunables! {
     // Reverse futility pruning: depth limit and margin per ply.
     RFP_DEPTH = 6, 3, 10;
-    RFP_MARGIN = 80, 30, 160;
+    RFP_MARGIN = 86, 30, 160;
     // Null move: reduction 3 + depth / NMP_DIV (base fixed at 3).
-    NMP_DIV = 4, 2, 8;
+    NMP_DIV = 3, 2, 8;
     // Late move pruning: quiet moves after (LMP_BASE + depth²) / (2 - improving).
     LMP_DEPTH = 6, 3, 10;
     LMP_BASE = 3, 1, 8;
     // SEE pruning margins per ply (captures, quiet moves), negative.
     SEE_DEPTH = 6, 3, 10;
-    SEE_CAPTURE = -100, -200, -30;
+    SEE_CAPTURE = -97, -200, -30;
     SEE_QUIET = -50, -150, -10;
     // Futility pruning: static eval + FUT_MARGIN·depth + (improving ? FUT_IMPROVING : FUT_OTHER) ≤ alpha.
     FUT_DEPTH = 4, 2, 8;
-    FUT_MARGIN = 80, 30, 160;
-    FUT_IMPROVING = 80, 0, 200;
-    FUT_OTHER = 40, 0, 150;
+    FUT_MARGIN = 79, 30, 160;
+    FUT_IMPROVING = 83, 0, 200;
+    FUT_OTHER = 47, 0, 150;
     // Singular extension: depth from SE_DEPTH, margin SE_MARGIN·depth.
     SE_DEPTH = 8, 5, 12;
     SE_MARGIN = 2, 1, 5;
     // History bonus HIST_MUL·depth², capped at HIST_MAX.
-    HIST_MUL = 16, 4, 40;
-    HIST_MAX = 1200, 400, 3000;
+    HIST_MUL = 17, 4, 40;
+    HIST_MAX = 1250, 400, 3000;
     // Aspiration window half-width at the start.
     ASP_DELTA = 20, 8, 60;
     // Internal iterative reduction from this depth.

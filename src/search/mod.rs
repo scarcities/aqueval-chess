@@ -42,6 +42,8 @@ pub struct SearchLimits {
     pub searchmoves: Option<Vec<Move>>,
     /// UCI `Contempt` in centipawns: a draw scores −contempt for the side to move at the root.
     pub contempt: i32,
+    /// UCI `Threads`; 0 counts as 1.
+    pub threads: usize,
 }
 
 /// Shared between the UCI thread, which signals `ponderhit`, and the search.
@@ -109,9 +111,21 @@ pub struct SearchInfo {
     pub pv: Vec<Move>,
 }
 
-struct SearchStats {
+struct SearchStats<'a> {
+    /// Nodes of this thread.
     nodes: u64,
     start_time: Instant,
+    /// Nodes of every thread, written now and then by its owner; only the main thread reads them.
+    shared: &'a [AtomicU64],
+    id: usize,
+}
+
+impl SearchStats<'_> {
+    /// Nodes of all threads, exact for this one.
+    fn total(&self) -> u64 {
+        let others = self.shared.iter().enumerate().filter(|&(i, _)| i != self.id);
+        self.nodes + others.map(|(_, n)| n.load(Ordering::Relaxed)).sum::<u64>()
+    }
 }
 
 /// Formats evaluation score for UCI info output:
@@ -128,11 +142,11 @@ pub fn format_score(score: i32) -> String {
     }
 }
 
-struct SearchContext<'a> {
+struct SearchContext<'a, 's> {
     stop_flag: &'a AtomicBool,
     limits: &'a SearchLimits,
-    stats: &'a mut SearchStats,
-    tt: &'a mut TranspositionTable,
+    stats: &'a mut SearchStats<'s>,
+    tt: &'a TranspositionTable,
     heur: &'a mut Heuristics,
     eval: &'a mut Evaluator,
     /// `board.history.len()` at the root: history entries from here on belong to the search path.
@@ -945,12 +959,13 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
 
 /// Time/node limit check shared by the main search and quiescence; sets the stop flag.
 fn should_stop(ctx: &SearchContext) -> bool {
+    ctx.stats.shared[ctx.stats.id].store(ctx.stats.nodes, Ordering::Relaxed);
     let out_of_time = ctx
         .limits
         .time_limits
         .hard_limit
         .is_some_and(|hard| time_used(ctx.limits, ctx.stats.start_time).is_some_and(|t| t >= hard));
-    let out_of_nodes = ctx.limits.nodes.is_some_and(|max| ctx.stats.nodes >= max);
+    let out_of_nodes = ctx.limits.nodes.is_some_and(|max| ctx.stats.total() >= max);
     if out_of_time || out_of_nodes {
         ctx.stop_flag.store(true, Ordering::Relaxed);
     }
@@ -994,8 +1009,8 @@ fn report(info_callback: Option<&dyn Fn(&SearchInfo)>, depth: usize, score: i32,
         callback(&SearchInfo {
             depth,
             score_str: format_score(score),
-            nodes: stats.nodes,
-            nps: calculate_nps(stats.nodes, elapsed),
+            nodes: stats.total(),
+            nps: calculate_nps(stats.total(), elapsed),
             time_ms: elapsed.as_millis() as u64,
             hashfull: tt.hashfull(),
             pv: pv_line(board, best, depth, tt),
@@ -1003,7 +1018,9 @@ fn report(info_callback: Option<&dyn Fn(&SearchInfo)>, depth: usize, score: i32,
     }
 }
 
-/// Iterative deepening search; `tt` persists between calls (UCI keeps it across moves).
+/// Search with `limits.threads` threads; `tt` persists between calls (UCI keeps it across moves).
+/// All threads run the same iterative deepening and share only the TT, so each profits from what
+/// the others found (Lazy SMP). The first one, on the caller's thread, keeps the limits and answers.
 pub fn search(
     board: &mut Board,
     limits: &SearchLimits,
@@ -1012,18 +1029,7 @@ pub fn search(
     tt: &mut TranspositionTable,
 ) -> SearchResult {
     tt.new_search();
-    let mut stats = SearchStats {
-        nodes: 0,
-        start_time: Instant::now(),
-    };
-    // Tables persist in the TT's slot across `go` within a game (ucinewgame clears them).
-    let mut heur = tt.heur.take().map_or_else(Heuristics::new, |mut h| {
-        h.age();
-        h
-    });
-    let mut evaluator = Evaluator::new(board);
-    let root_history = board.history.len();
-
+    let start_time = Instant::now();
     let mut root_moves = MoveList::new();
     board.generate_legal_moves(&mut root_moves);
 
@@ -1040,7 +1046,7 @@ pub fn search(
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
-        tt.heur = Some(heur);
+        tt.heur.iter_mut().for_each(|h| h.age());
         return SearchResult {
             best_move: Move::NULL,
             ponder_move: Move::NULL,
@@ -1051,7 +1057,7 @@ pub fn search(
     }
 
     // Filter root moves by searchmoves if requested
-    let mut candidate_moves: Vec<Move> = if let Some(ref allowed) = limits.searchmoves {
+    let candidate_moves: Vec<Move> = if let Some(ref allowed) = limits.searchmoves {
         let filtered: Vec<Move> = root_moves
             .as_slice()
             .iter()
@@ -1067,6 +1073,45 @@ pub fn search(
         root_moves.as_slice().to_vec()
     };
 
+    // Tables persist in the TT's slot across `go` within a game (ucinewgame clears them).
+    let mut heur = std::mem::take(&mut tt.heur);
+    heur.iter_mut().for_each(|h| h.age());
+    heur.resize_with(limits.threads.max(1), Heuristics::new);
+    let shared: Vec<AtomicU64> = heur.iter().map(|_| AtomicU64::new(0)).collect();
+    let stats = |id| SearchStats { nodes: 0, start_time, shared: &shared, id };
+
+    let (main_heur, helper_heur) = heur.split_first_mut().unwrap();
+    let (stop_helpers, helper_tt) = (AtomicBool::new(false), &*tt);
+    // Helpers search until the main thread is done, or all threads together reach the node limit.
+    let helper_limits = SearchLimits { infinite: true, nodes: limits.nodes, contempt: limits.contempt, ..Default::default() };
+    let result = std::thread::scope(|s| {
+        for (i, h) in helper_heur.iter_mut().enumerate() {
+            let (mut board, moves, stats) = (board.clone(), candidate_moves.clone(), stats(i + 1));
+            let (limits, stop) = (&helper_limits, &stop_helpers);
+            s.spawn(move || iterate(&mut board, limits, stop, None, helper_tt, h, moves, stats));
+        }
+        let result = iterate(board, limits, stop_flag, info_callback, helper_tt, main_heur, candidate_moves, stats(0));
+        stop_helpers.store(true, Ordering::Relaxed);
+        result
+    });
+    tt.heur = heur;
+    result
+}
+
+/// Iterative deepening of one thread over `candidate_moves`.
+#[allow(clippy::too_many_arguments)] // what the threads share, and what each has of its own
+fn iterate(
+    board: &mut Board,
+    limits: &SearchLimits,
+    stop_flag: &AtomicBool,
+    info_callback: Option<&dyn Fn(&SearchInfo)>,
+    tt: &TranspositionTable,
+    heur: &mut Heuristics,
+    mut candidate_moves: Vec<Move>,
+    mut stats: SearchStats,
+) -> SearchResult {
+    let mut evaluator = Evaluator::new(board);
+    let root_history = board.history.len();
     let mut best_move = candidate_moves[0];
     let mut best_score = -MATE_SCORE;
     let mut completed_depth = 0;
@@ -1095,8 +1140,8 @@ pub fn search(
             stop_flag,
             limits,
             stats: &mut stats,
-            tt: &mut *tt,
-            heur: &mut heur,
+            tt,
+            heur: &mut *heur,
             eval: &mut evaluator,
             root_history,
             root_depth: current_depth,
@@ -1177,11 +1222,11 @@ pub fn search(
 
         // Check node limit
         if let Some(max_nodes) = limits.nodes {
-            if stats.nodes >= max_nodes {
+            if stats.total() >= max_nodes {
                 break;
             }
         }
-        if limits.soft_nodes.is_some_and(|soft| stats.nodes >= soft) {
+        if limits.soft_nodes.is_some_and(|soft| stats.total() >= soft) {
             break;
         }
 
@@ -1205,13 +1250,12 @@ pub fn search(
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 
-    tt.heur = Some(heur);
     SearchResult {
         best_move,
         ponder_move: tt_reply(board, best_move, tt),
         score: best_score,
         depth: completed_depth,
-        nodes: stats.nodes,
+        nodes: stats.total(),
     }
 }
 
@@ -1389,6 +1433,42 @@ mod tests {
         let cb = |info: &SearchInfo| scores.borrow_mut().push(info.score_str.clone());
         search_sync(&mut board, &limits, &AtomicBool::new(false), Some(&cb));
         scores.into_inner().pop().unwrap()
+    }
+
+    #[test]
+    fn test_threads_share_one_search() {
+        let mut tt = TranspositionTable::new(1); // small, so the threads overwrite each other a lot
+        let infos = std::cell::RefCell::new(Vec::new());
+        let cb = |i: &SearchInfo| infos.borrow_mut().push((i.depth, i.nodes));
+        let fens = ["r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"];
+        for fen in fens {
+            for threads in [1, 4, 2] {
+                let mut board = Board::from_fen(fen).unwrap();
+                let limits = SearchLimits { nodes: Some(200_000), threads, ..Default::default() };
+                let r = search(&mut board, &limits, &AtomicBool::new(false), Some(&cb), &mut tt);
+                // The node limit is for all threads together; each may overshoot by one check interval.
+                assert!((200_000..200_000 + 1100 * threads as u64).contains(&r.nodes), "{threads} threads: {} nodes", r.nodes);
+                assert_eq!(tt.heur.len(), threads);
+                assert_eq!(board.to_fen(), fen);
+                assert!(board.is_legal(r.best_move));
+                let reports = infos.take();
+                assert!(reports.windows(2).all(|w| w[0] <= w[1]), "depth and nodes only grow: {reports:?}");
+            }
+        }
+        // Mate in 2 (Rb7 cuts the rank, Ra8#), and a stop from outside ends all threads.
+        let mut board = Board::from_fen("6k1/8/8/8/8/8/1R6/R5K1 w - - 0 1").unwrap();
+        let limits = SearchLimits { depth: Some(8), threads: 4, ..Default::default() };
+        assert_eq!(format_score(search(&mut board, &limits, &AtomicBool::new(false), None, &mut tt).score), "mate 2");
+        let limits = SearchLimits { infinite: true, threads: 4, ..Default::default() };
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let best = search(&mut board, &limits, &stop, None, &mut tt).best_move;
+            assert!(board.is_legal(best));
+        });
     }
 
     #[test]

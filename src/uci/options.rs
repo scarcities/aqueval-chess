@@ -1,5 +1,8 @@
 use std::io::Write;
 
+/// Upper bound of the `Threads` option.
+const MAX_THREADS: usize = 256;
+
 /// Engine configurable options adhering to UCI specification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UciOptions {
@@ -44,7 +47,7 @@ impl UciOptions {
             "threads" => {
                 if let Some(val_str) = value {
                     if let Ok(val) = val_str.trim().parse::<usize>() {
-                        self.threads = val.clamp(1, 1);
+                        self.threads = val.clamp(1, MAX_THREADS);
                     }
                 }
             }
@@ -83,7 +86,7 @@ impl UciOptions {
     /// Prints available options during the `uci` handshake.
     pub fn print_options<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
         writeln!(writer, "option name Hash type spin default 16 min 1 max 1024")?;
-        writeln!(writer, "option name Threads type spin default 1 min 1 max 1")?;
+        writeln!(writer, "option name Threads type spin default 1 min 1 max {MAX_THREADS}")?;
         writeln!(writer, "option name Move Overhead type spin default 30 min 0 max 5000")?;
         writeln!(writer, "option name Contempt type spin default 0 min -100 max 100")?;
         // The GUI sends `go ponder` only when this is on; the engine needs no setting of its own.
@@ -121,7 +124,9 @@ mod tests {
         opts.set_option("hAsH", Some("128"));
         assert_eq!(opts.hash_mb, 128);
 
-        opts.set_option("THREADS", Some("1"));
+        opts.set_option("THREADS", Some("4"));
+        assert_eq!(opts.threads, 4);
+        opts.set_option("threads", Some("0"));
         assert_eq!(opts.threads, 1);
 
         // Unknown option should not change anything or panic

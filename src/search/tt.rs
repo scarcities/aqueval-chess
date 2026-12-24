@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use crate::movegen::types::Move;
 use crate::search::MATE_THRESHOLD;
 
@@ -10,7 +12,6 @@ pub enum Bound {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TtEntry {
-    pub key: u64,
     pub mv: Move,
     pub score: i16,
     pub depth: i8,
@@ -18,45 +19,78 @@ pub struct TtEntry {
     pub age: u8,
 }
 
-const EMPTY: TtEntry = TtEntry {
-    key: 0,
-    mv: Move::NULL,
-    score: 0,
-    depth: -1,
-    bound: Bound::Upper,
-    age: 0,
-};
+impl TtEntry {
+    /// Bits 0-15 move, 16-31 score, 32-39 depth + 1, 40-47 bound, 48-55 age. 0 is an empty slot.
+    fn pack(self) -> u64 {
+        self.mv.0 as u64
+            | (self.score as u16 as u64) << 16
+            | (self.depth as u64 + 1) << 32
+            | (self.bound as u64) << 40
+            | (self.age as u64) << 48
+    }
+
+    #[inline(always)]
+    fn unpack(data: u64) -> Self {
+        Self {
+            mv: Move(data as u16),
+            score: (data >> 16) as i16,
+            depth: ((data >> 32) as u8).wrapping_sub(1) as i8,
+            bound: match (data >> 40) as u8 {
+                0 => Bound::Exact,
+                1 => Bound::Lower,
+                _ => Bound::Upper,
+            },
+            age: (data >> 48) as u8,
+        }
+    }
+}
 
 const BUCKET: usize = 2;
 
+/// One entry, shared by all search threads without locks. The first word is key ^ data: if two
+/// threads write at once and the words do not belong together, no key matches the slot any more.
+#[derive(Default)]
+struct Slot {
+    check: AtomicU64,
+    data: AtomicU64,
+}
+
+impl Slot {
+    #[inline(always)]
+    fn load(&self) -> (u64, u64) {
+        let data = self.data.load(Relaxed);
+        (self.check.load(Relaxed) ^ data, data)
+    }
+}
+
 /// Two entries per 32-byte bucket: slot 0 keeps the deeper entry, slot 1 is always replaced.
-#[derive(Clone, Copy)]
+#[derive(Default)]
 #[repr(C, align(32))]
-struct Bucket([TtEntry; BUCKET]);
+struct Bucket([Slot; BUCKET]);
 
 /// Bucketed transposition table, allocated once per `Hash` setting (never in the search).
 pub struct TranspositionTable {
     buckets: Vec<Bucket>,
     age: u8,
-    /// Move-ordering and correction tables of the last search, kept with the TT so they live
-    /// exactly as long as one game's hash (cleared by `clear`, fresh per datagen game and bench).
-    pub(crate) heur: Option<Box<crate::search::Heuristics>>,
+    /// Move-ordering and correction tables of the last search, one per thread, kept with the TT so
+    /// they live exactly as long as one game's hash (cleared by `clear`, fresh per datagen game and bench).
+    pub(crate) heur: Vec<Box<crate::search::Heuristics>>,
 }
 
 impl TranspositionTable {
     pub fn new(mb: usize) -> Self {
         let len = (mb.max(1) * 1024 * 1024 / std::mem::size_of::<Bucket>()).max(1);
         Self {
-            buckets: vec![Bucket([EMPTY; BUCKET]); len],
+            buckets: (0..len).map(|_| Bucket::default()).collect(),
             age: 0,
-            heur: None,
+            heur: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
-        self.buckets.fill(Bucket([EMPTY; BUCKET]));
+        self.buckets.fill_with(Bucket::default);
         self.age = 0;
-        self.heur = None;
+        self.heur.clear();
     }
 
     /// Called once per `go`, so entries from earlier moves lose replacement priority.
@@ -86,45 +120,45 @@ impl TranspositionTable {
     #[inline(always)]
     pub fn probe(&self, key: u64, ply: usize) -> Option<TtEntry> {
         let b = &self.buckets[self.index(key)].0;
-        b.iter().find(|e| e.key == key && e.depth >= 0).map(|e| TtEntry {
-            score: score_from_tt(e.score as i32, ply) as i16,
-            ..*e
-        })
+        let (_, data) = b.iter().map(Slot::load).find(|&(k, data)| k == key && data != 0)?;
+        let e = TtEntry::unpack(data);
+        Some(TtEntry { score: score_from_tt(e.score as i32, ply) as i16, ..e })
     }
 
     #[inline(always)]
-    pub fn store(&mut self, key: u64, mv: Move, score: i32, depth: i32, bound: Bound, ply: usize) {
+    pub fn store(&self, key: u64, mv: Move, score: i32, depth: i32, bound: Bound, ply: usize) {
         let age = self.age;
-        let idx = self.index(key);
-        let b = &mut self.buckets[idx].0;
+        let b = &self.buckets[self.index(key)].0;
+        let slots = [b[0].load(), b[1].load()];
+        let first = TtEntry::unpack(slots[0].1);
         // Same key; else slot 0 if the new entry is at least as deep or slot 0 is from an older
         // search; else slot 1 (qsearch entries mostly land there).
-        let slot = b
-            .iter()
-            .position(|e| e.key == key && e.depth >= 0)
-            .unwrap_or(if b[0].age != age || depth >= b[0].depth as i32 { 0 } else { 1 });
-        let old = b[slot];
-        let same = old.key == key && old.depth >= 0;
+        let hit = slots.iter().position(|&(k, data)| k == key && data != 0);
+        let slot = hit.unwrap_or(if first.age != age || depth >= first.depth as i32 { 0 } else { 1 });
+        let old = TtEntry::unpack(slots[slot].1);
+        let same = hit.is_some();
         // Keep a deeper entry of the same position and search unless the new one is exact (from
         // the main search: a qsearch score is no substitute for a deep one, exact or not).
         if same && old.age == age && depth < old.depth as i32 && (bound != Bound::Exact || depth == 0) {
             return;
         }
-        b[slot] = TtEntry {
-            key,
+        let data = TtEntry {
             // Keep the old best move when this search found none (fail-low).
             mv: if mv == Move::NULL && same { old.mv } else { mv },
             score: score_to_tt(score, ply) as i16,
             depth: depth.clamp(0, 127) as i8,
             bound,
             age,
-        };
+        }
+        .pack();
+        b[slot].data.store(data, Relaxed);
+        b[slot].check.store(key ^ data, Relaxed);
     }
 
     /// Per-mille of slots written by the current search (UCI `hashfull`).
     pub fn hashfull(&self) -> u64 {
         let n = self.buckets.len().min(500);
-        let used = self.buckets[..n].iter().flat_map(|b| b.0.iter()).filter(|e| e.depth >= 0 && e.age == self.age).count();
+        let used = self.buckets[..n].iter().flat_map(|b| b.0.iter()).filter(|s| { let d = s.data.load(Relaxed); d != 0 && TtEntry::unpack(d).age == self.age }).count();
         (used * 1000 / (n * BUCKET)) as u64
     }
 }
@@ -169,6 +203,28 @@ mod tests {
     }
 
     #[test]
+    fn test_pack_roundtrip() {
+        for (score, depth, bound, age) in [(-29_999, 0, Bound::Upper, 255), (0, 127, Bound::Exact, 0), (31_000, 1, Bound::Lower, 7)] {
+            let e = TtEntry { mv: Move(0xBEEF), score, depth, bound, age };
+            let u = TtEntry::unpack(e.pack());
+            assert_eq!((u.mv, u.score, u.depth, u.bound, u.age), (e.mv, score, depth, bound, age));
+            assert_ne!(e.pack(), 0);
+        }
+        assert_eq!(TtEntry::unpack(0).depth, -1);
+    }
+
+    #[test]
+    fn test_mixed_words_are_no_entry() {
+        // Two threads writing the same slot at once can leave the words of different entries.
+        let tt = TranspositionTable::new(1);
+        tt.store(1, Move(7), 50, 9, Bound::Exact, 0);
+        let check = tt.buckets[0].0[0].check.load(Relaxed);
+        tt.store(2, Move(8), 60, 10, Bound::Exact, 0);
+        tt.buckets[0].0[0].check.store(check, Relaxed);
+        assert!(tt.probe(1, 0).is_none() && tt.probe(2, 0).is_none());
+    }
+
+    #[test]
     fn test_bucket_keeps_deep_entries() {
         assert_eq!(std::mem::size_of::<Bucket>(), 32);
         let mut tt = TranspositionTable::new(1);
@@ -190,7 +246,7 @@ mod tests {
 
     #[test]
     fn test_qsearch_exact_keeps_deep_entry() {
-        let mut tt = TranspositionTable::new(1);
+        let tt = TranspositionTable::new(1);
         let m = Move::new(12, 28, Move::DOUBLE_PAWN_PUSH);
         tt.store(42, m, 50, 9, Bound::Lower, 0);
         tt.store(42, Move::NULL, 10, 0, Bound::Exact, 0);

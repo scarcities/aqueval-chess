@@ -6,6 +6,13 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: correction history for pieces, eval damped in endgames, late move pruning spares checks (bench 326945 → 276673; handcrafted build 665861 → 626911)
+- The correction history has two more tables, indexed by White's and by Black's pieces other than pawns. The three entries are added up and all take the same step, the error their sum leaves.
+- The net overrates endgame advantages, so its eval is scaled down with fewer than 24 pieces on the board: factor 0.86 at 15 pieces, 0.69 at 4. The handcrafted eval is not scaled.
+- Late move pruning no longer skips quiet moves that give check.
+- Picked from 14 ideas in one run of 16,000 games that switched all of them on and off at random (rule fixed beforehand: lower 95 % bound above 0), then tested together with new games.
+- SPRT 8+0.08 [0, 10] vs main ba3f016: +10.5 ± 7.7 Elo (nElo +16.8 ± 12.3), H1 after 3,070 games (2026-12-25). 13 games were lost on time (6 by the new version, 7 by main), 12 of them within four minutes in which other jobs overloaded the machine; without those pairs LLR 3.02, still H1. Not yet confirmed at 20+0.2.
+
 ### Search: SPSA-tuned constants (bench 265744 → 326945; handcrafted build 732036 → 665861)
 - The search margins, depths and history constants moved to `src/search/params.rs`. A normal build folds them into constants; only the new `tune` feature (never in a release) offers them as UCI options. The move alone left the bench at 265744.
 - SPSA on the gen-3 net, 18 constants, 44,800 games at 8+0.08. Rounded, eight of them changed: RFP_MARGIN 80 → 86, NMP_DIV 4 → 3, SEE_CAPTURE −100 → −97, FUT_MARGIN 80 → 79, FUT_IMPROVING 80 → 83, FUT_OTHER 40 → 47, HIST_MUL 16 → 17, HIST_MAX 1200 → 1250.

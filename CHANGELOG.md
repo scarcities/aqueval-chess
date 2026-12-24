@@ -6,6 +6,11 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: SPSA-tuned constants (bench 265744 → 326945; handcrafted build 732036 → 665861)
+- The search margins, depths and history constants moved to `src/search/params.rs`. A normal build folds them into constants; only the new `tune` feature (never in a release) offers them as UCI options. The move alone left the bench at 265744.
+- SPSA on the gen-3 net, 18 constants, 44,800 games at 8+0.08. Rounded, eight of them changed: RFP_MARGIN 80 → 86, NMP_DIV 4 → 3, SEE_CAPTURE −100 → −97, FUT_MARGIN 80 → 79, FUT_IMPROVING 80 → 83, FUT_OTHER 40 → 47, HIST_MUL 16 → 17, HIST_MAX 1200 → 1250.
+- SPRT 8+0.08 [0, 10] vs main d2a3d15: +4.4 ± 3.3 Elo (nElo +7.4 ± 5.6), H1 after 15,030 games (2026-12-24). No time losses. Not yet confirmed at 20+0.2.
+
 ### UCI: bad positions are reported, full PV and hashfull in `info` (bench unchanged)
 - `position` with an invalid FEN or an illegal move used to be ignored or cut short without a word, and the next `go` searched another position than the GUI meant. Now an `info string ERROR: …` says what was ignored; the behaviour is otherwise the same.
 - `info` prints the whole principal variation from the TT (legal moves only, ends at a draw) instead of the best move alone, and `hashfull`.

@@ -40,8 +40,8 @@ cargo build --release
 ./target/release/aqueval bench
 ```
 
-The line `Nodes searched  : …` must show exactly the bench signature in `tests/bench_regression.rs` (265744 with the gen-3 net). Nodes/second will differ
-from the Linux machine; the node count must not. The handcrafted-eval build gives the second signature there (732036):
+The line `Nodes searched  : …` must show exactly the bench signature in `tests/bench_regression.rs` (326945 with the gen-3 net). Nodes/second will differ
+from the Linux machine; the node count must not. The handcrafted-eval build gives the second signature there (665861):
 
 ```
 cargo build --release --no-default-features

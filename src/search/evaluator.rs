@@ -46,7 +46,10 @@ impl Evaluator {
     pub fn evaluate(&mut self, board: &Board) -> i32 {
         #[cfg(feature = "nnue")]
         if let Some(n) = &mut self.nnue {
-            return n.evaluate(board);
+            // The net overrates endgame advantages, so its eval is damped with few pieces on the
+            // board: factor 1 from 24 pieces on, 0.86 at 15, 0.69 at 4.
+            let pieces = (board.colors[0] | board.colors[1]).count() as i32;
+            return n.evaluate(board) * (160 + 4 * pieces).min(256) / 256;
         }
         evaluate(board)
     }

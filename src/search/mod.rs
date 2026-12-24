@@ -158,6 +158,20 @@ fn pawn_index(board: &Board) -> usize {
     ((w.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 50) as usize
 }
 
+/// Index of one side's pieces other than pawns (king included), hashed like `pawn_index`.
+fn piece_index(board: &Board, color: Color) -> usize {
+    const MUL: [u64; 5] = [
+        0x9E37_79B9_7F4A_7C15,
+        0xC2B2_AE3D_27D4_EB4F,
+        0x1656_67B1_9E37_79F9,
+        0xD6E8_FEB8_6659_FD93,
+        0xA076_1D64_78BD_642F,
+    ];
+    let own = board.colors[color.index()];
+    let hash = (0..5).fold(0u64, |h, i| h ^ (board.pieces[i + 1] & own).0.wrapping_mul(MUL[i]));
+    (hash >> 50) as usize
+}
+
 /// Quiet-move ordering data: two killers per ply and butterfly history indexed by
 /// [side][from][to]. Boxed once per game (kept in the TT between `go`s), never allocated in the tree.
 pub(crate) struct Heuristics {
@@ -171,7 +185,8 @@ pub(crate) struct Heuristics {
     piece_at_ply: [usize; MAX_PLY],
     /// Static eval per ply on the current path (NO_EVAL when in check), for "improving".
     eval_at: [i32; MAX_PLY],
-    /// Pawn-structure correction history [side][pawn hash]: learned (search − static eval)
+    /// Correction history [side][table][hash], tables: pawn structure, White's pieces, Black's
+    /// pieces. Their sum is the learned (search − static eval)
     /// in 1/CORR_GRAIN centipawns, added to the static eval.
     corr: Vec<i32>,
     /// Continuation history [prev piece][prev to][piece][to], flat, shared by the 1- and 2-ply lookups.
@@ -191,7 +206,7 @@ impl Heuristics {
             counter: [[Move::NULL; 64]; 12],
             piece_at_ply: [NO_PIECE; MAX_PLY],
             eval_at: [NO_EVAL; MAX_PLY],
-            corr: vec![0; 2 * CORR_SIZE],
+            corr: vec![0; 2 * 3 * CORR_SIZE],
             cont: vec![0; 12 * 64 * 12 * 64],
             null_at: [false; MAX_PLY],
             excluded: [Move::NULL; MAX_PLY],
@@ -270,24 +285,35 @@ impl Heuristics {
         }
     }
 
-    fn corr_slot(&mut self, board: &Board) -> &mut i32 {
-        &mut self.corr[board.side_to_move.index() * CORR_SIZE + pawn_index(board)]
+    /// The entries of this position: pawns, White's pieces, Black's pieces.
+    fn corr_slots(board: &Board) -> [usize; 3] {
+        let side = board.side_to_move.index() * 3 * CORR_SIZE;
+        [
+            side + pawn_index(board),
+            side + CORR_SIZE + piece_index(board, Color::White),
+            side + 2 * CORR_SIZE + piece_index(board, Color::Black),
+        ]
     }
 
-    fn correction(&mut self, board: &Board) -> i32 {
-        *self.corr_slot(board) / CORR_GRAIN
+    fn correction(&self, board: &Board) -> i32 {
+        let sum: i32 = Self::corr_slots(board).iter().map(|&i| self.corr[i]).sum();
+        sum.clamp(-CORR_MAX, CORR_MAX) / CORR_GRAIN
     }
 
-    /// Moves the correction for this pawn structure toward (search score − raw eval),
-    /// weighted by depth.
+    /// Moves the correction toward (search score − raw eval), weighted by depth. All three
+    /// entries take the same step, the error their sum leaves, so the difference is learned once.
     fn update_corr(&mut self, board: &Board, static_eval: i32, score: i32, depth: usize) {
         if score.abs() >= MATE_THRESHOLD {
             return;
         }
-        let raw = static_eval - *self.corr_slot(board) / CORR_GRAIN;
+        let raw = static_eval - self.correction(board);
         let w = (depth as i32 + 1).min(16);
-        let c = self.corr_slot(board);
-        *c = ((*c * (256 - w) + (score - raw) * CORR_GRAIN * w) / 256).clamp(-CORR_MAX, CORR_MAX);
+        let slots = Self::corr_slots(board);
+        let sum: i32 = slots.iter().map(|&i| self.corr[i]).sum();
+        let step = ((score - raw) * CORR_GRAIN - sum) * w / 256;
+        for i in slots {
+            self.corr[i] = (self.corr[i] + step).clamp(-CORR_MAX, CORR_MAX);
+        }
     }
 
     /// Ordering key: TT/best move, good captures (SEE ≥ 0, by MVV-LVA), killers, quiet moves
@@ -612,8 +638,14 @@ fn alpha_beta(
         }
         let quiet = !m.is_capture() && m.promotion_piece().is_none() && !ctx.heur.killers[ply].contains(&m);
         // Late move pruning: at shallow null-window nodes skip quiet moves after the first
-        // (3 + depth²) / 2, or 3 + depth² when the position is improving.
-        if prunable && depth <= tp::LMP_DEPTH() as usize && quiet && alpha > -MATE_THRESHOLD && i >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize) {
+        // (3 + depth²) / 2, or 3 + depth² when the position is improving, unless they give check.
+        if prunable
+            && depth <= tp::LMP_DEPTH() as usize
+            && quiet
+            && alpha > -MATE_THRESHOLD
+            && i >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize)
+            && !gives_check(board, m)
+        {
             continue;
         }
         // SEE pruning: at shallow null-window nodes skip moves that lose too much material.
@@ -741,6 +773,14 @@ pub(crate) fn insufficient_material(board: &Board) -> bool {
         | board.pieces[PieceType::Queen.index()];
     let minors = board.pieces[PieceType::Knight.index()] | board.pieces[PieceType::Bishop.index()];
     heavy.is_empty() && minors.count() <= 1
+}
+
+/// Whether `m` checks the opponent (made and taken back on the board alone).
+fn gives_check(board: &mut Board, m: Move) -> bool {
+    let undo = board.make_move(m);
+    let check = board.is_in_check();
+    board.unmake_move(m, &undo);
+    check
 }
 
 fn has_non_pawn_material(board: &Board) -> bool {

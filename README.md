@@ -55,7 +55,7 @@ You can also connect `target/release/aqueval` to a UCI-compatible chess GUI.
 | Option | Default | Meaning |
 |---|---|---|
 | Hash | 16 | Transposition table size in MB (1–1024) |
-| Threads | 1 | Single search thread for now |
+| Threads | 1 | Search threads, 1 to 256 (Lazy SMP) |
 | Move Overhead | 30 | Milliseconds held back per move for GUI and network lag |
 | Contempt | 0 | Centipawns a draw costs aqueval (−100 to 100); negative values make it prefer draws, e.g. against stronger opponents |
 | EvalFile | `<embedded>` | Path to another `.nnue` network (NNUE builds) |
@@ -94,7 +94,7 @@ To build with handcrafted evaluation only:
 cargo build --release --no-default-features
 ```
 
-On CPUs without AVX2, NNUE uses scalar inference. Set `AQUEVAL_NO_AVX2=1` to force that path when testing. UCI exposes `EvalFile` and `UseNNUE` in NNUE-enabled builds; `Threads` is currently limited to one search thread.
+On CPUs without AVX2, NNUE uses scalar inference. Set `AQUEVAL_NO_AVX2=1` to force that path when testing. UCI exposes `EvalFile` and `UseNNUE` in NNUE-enabled builds.
 
 ### Training data
 

@@ -6,6 +6,11 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### gen-3aux net (bench 276673 → 306672; handcrafted build unchanged, 626911)
+- New default net `nets/aqueval-gen3aux-1d498715.nnue`: same architecture, data and settings as gen-3, but trained with two extra outputs that predict what the same game's search score will be a few moves later. They only shape the shared layer (loss weight 0.25) and are dropped on export, so the net has the same size and speed as before.
+- Picked from four net variants with 10,000 games each at 25,000 nodes per move (+6.7 ± 5.2 Elo vs gen-3), then tested with new games.
+- SPRT 8+0.08 [0, 10] vs main 32bbac0: +11.2 ± 7.9 Elo (nElo +18.7 ± 13.1), H1 after 2,700 games (2026-12-25). No time losses. Not yet confirmed at 20+0.2.
+
 ### Search: correction history for pieces, eval damped in endgames, late move pruning spares checks (bench 326945 → 276673; handcrafted build 665861 → 626911)
 - The correction history has two more tables, indexed by White's and by Black's pieces other than pawns. The three entries are added up and all take the same step, the error their sum leaves.
 - The net overrates endgame advantages, so its eval is scaled down with fewer than 24 pieces on the board: factor 0.86 at 15 pieces, 0.69 at 4. The handcrafted eval is not scaled.

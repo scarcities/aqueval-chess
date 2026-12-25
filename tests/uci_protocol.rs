@@ -311,8 +311,9 @@ fn test_subprocess_bestmove_starts_last_pv() {
 
 #[test]
 fn test_subprocess_contempt_scores_draws() {
-    // After Nf3 Nf6 Ng1, Black's Ng8 repeats the start position a third time.
-    let moves = "position startpos moves g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1";
+    // After Nf3 Nf6 Ng1, Black's Ng8 repeats the first position a third time. Black lacks the h-pawn:
+    // that offsets the two moves White wasted, so a normal move is worth far less than 100 either way.
+    let moves = "position fen rnbqkbnr/ppppppp1/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 moves g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1";
     let run = |contempt: i32| {
         let mut session = UciSession::start();
         session.send(&format!("setoption name Contempt value {contempt}"));

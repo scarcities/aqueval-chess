@@ -88,6 +88,7 @@ needs no code change; the `EvalFile` option at run time still only loads nets of
 The trainer takes `--hidden H`, stores H in its checkpoints, and `eval` reads it off the file.
 Checked with a 512-wide net trained for two epochs on 2 M gen-1 positions: engine and trainer
 evals agree exactly, AVX2 and scalar bench alike (950126), bench nps 0.86 M vs 1.0 M at 256.
+The default net is 512 wide since 2026-12-25; the sections above describe the first, 256-wide nets.
 
 This is bullet's `quantised.bin` for this net when saved with (bullet stores each `M × N`
 weight column-major, so the `256 × 768` feature weights come out feature-major):

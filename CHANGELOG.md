@@ -6,6 +6,11 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### gen-3aux512 net, twice as wide (bench 306672 → 354743; handcrafted build unchanged, 626911)
+- New default net `nets/aqueval-gen3aux512-f28729f0.nnue`, (768→512)x2→1: same data, targets and settings as gen-3aux, 512 hidden neurons per side instead of 256. Validation loss 0.008295 → 0.008027. Bench nps −16 % on the reference machine.
+- At a fixed 25,000 nodes per move +55.8 ± 5.4 Elo vs gen-3 over 10,000 games (gen-3aux: +6.7 ± 5.2). Cross-check: the 512-wide build with the gen-3 net padded by zeros searches exactly the tree of the 256-wide build.
+- SPRT 8+0.08 [0, 10] vs main d9c7e34: +29.1 ± 14.2 Elo (nElo +47.9 ± 23.2), H1 after 862 games (2026-12-25). No time losses. Not yet confirmed at 20+0.2.
+
 ### gen-3aux net (bench 276673 → 306672; handcrafted build unchanged, 626911)
 - New default net `nets/aqueval-gen3aux-1d498715.nnue`: same architecture, data and settings as gen-3, but trained with two extra outputs that predict what the same game's search score will be a few moves later. They only shape the shared layer (loss weight 0.25) and are dropped on export, so the net has the same size and speed as before.
 - Picked from four net variants with 10,000 games each at 25,000 nodes per move (+6.7 ± 5.2 Elo vs gen-3), then tested with new games.

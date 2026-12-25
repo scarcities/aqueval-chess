@@ -20,7 +20,7 @@ use crate::search::evaluator::Evaluator;
 use crate::types::{Color, PieceType};
 use crate::search::time::TimeLimits;
 use crate::search::see::see_ge;
-use crate::search::tt::{Bound, TranspositionTable};
+use crate::search::tt::{Bound, TranspositionTable, TtEntry};
 
 /// Soft limit in percent by how many iterations in a row kept the same best move (from depth 6):
 /// a changing best move gets more time (up to the hard limit), a settled one less.
@@ -564,7 +564,8 @@ fn alpha_beta(
     }
 
     let prunable = beta - alpha == 1 && ply > 0 && !in_check;
-    let static_eval = if in_check { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
+    let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
+    let static_eval = raw_eval.map_or(NO_EVAL, |e| e + ctx.heur.correction(board));
     ctx.heur.eval_at[ply] = static_eval;
     // "Improving": static eval is higher than at our previous turn (two plies back, or four
     // if we were in check then). Positions getting worse are pruned and reduced more.
@@ -716,7 +717,7 @@ fn alpha_beta(
                 if !in_check && !m.is_capture() && score > static_eval {
                     ctx.heur.update_corr(board, static_eval, score, depth);
                 }
-                store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply);
+                store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply, raw_eval);
             }
             return score;
         }
@@ -743,7 +744,7 @@ fn alpha_beta(
     if !in_check && quiet_best && (bound == Bound::Exact || best_score < static_eval) {
         ctx.heur.update_corr(board, static_eval, best_score, depth);
     }
-    store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply);
+    store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply, raw_eval);
     best_score
 }
 
@@ -806,10 +807,16 @@ fn has_non_pawn_material(board: &Board) -> bool {
 /// Stores in the TT unless the 50-move rule is near: a score shaped by an upcoming draw would
 /// be reused for the same position with a fresh clock (probes are already skipped there).
 #[allow(clippy::too_many_arguments)] // the TT entry's fields plus the board and context
-fn store_unless_near_50(ctx: &mut SearchContext, board: &Board, key: u64, m: Move, score: i32, depth: i32, bound: Bound, ply: usize) {
+fn store_unless_near_50(ctx: &mut SearchContext, board: &Board, key: u64, m: Move, score: i32, depth: i32, bound: Bound, ply: usize, eval: Option<i32>) {
     if board.halfmove_clock < 90 {
-        ctx.tt.store(key, m, score, depth, bound, ply);
+        ctx.tt.store(key, m, score, depth, bound, ply, eval);
     }
+}
+
+/// Static eval without the correction history: from the TT entry of this position if it holds one.
+#[inline(always)]
+fn raw_eval(board: &Board, entry: Option<TtEntry>, ctx: &mut SearchContext) -> i32 {
+    entry.and_then(|e| e.eval).unwrap_or_else(|| ctx.eval.evaluate(board))
 }
 
 /// Score of a draw for the side to move at `ply`: the root side (even plies) gets −contempt.
@@ -868,7 +875,8 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
 
     // TT: any stored bound cuts at null-window nodes (qsearch is depth 0, every entry is deep enough).
     let key = board.zobrist_hash();
-    let tt_move = match ctx.tt.probe(key, ply) {
+    let tt_entry = ctx.tt.probe(key, ply);
+    let tt_move = match tt_entry {
         Some(e) => {
             let score = e.score as i32;
             if beta - alpha == 1
@@ -889,8 +897,9 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     let mut best_move = Move::NULL;
 
     let mut best_score = -MATE_SCORE + ply as i32;
-    if !in_check {
-        let stand_pat = ctx.eval.evaluate(board) + ctx.heur.correction(board);
+    let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
+    if let Some(raw) = raw_eval {
+        let stand_pat = raw + ctx.heur.correction(board);
         if stand_pat >= beta {
             return stand_pat;
         }
@@ -943,7 +952,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
             return 0;
         }
         if score >= beta {
-            store_unless_near_50(ctx, board, key, m, score, 0, Bound::Lower, ply);
+            store_unless_near_50(ctx, board, key, m, score, 0, Bound::Lower, ply, raw_eval);
             return score;
         }
         if score > best_score {
@@ -953,7 +962,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         alpha = alpha.max(score);
     }
     let bound = if best_score > alpha_orig { Bound::Exact } else { Bound::Upper };
-    store_unless_near_50(ctx, board, key, best_move, best_score, 0, bound, ply);
+    store_unless_near_50(ctx, board, key, best_move, best_score, 0, bound, ply, raw_eval);
     best_score
 }
 

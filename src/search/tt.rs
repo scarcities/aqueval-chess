@@ -17,16 +17,24 @@ pub struct TtEntry {
     pub depth: i8,
     pub bound: Bound,
     pub age: u8,
+    /// Static eval before the correction history, so a hit saves the net; None in check or out of range.
+    pub eval: Option<i32>,
 }
 
+/// Evals of this size and beyond are not kept (14 bits); -EVAL_LIMIT stands for none.
+const EVAL_LIMIT: i32 = 8192;
+
 impl TtEntry {
-    /// Bits 0-15 move, 16-31 score, 32-39 depth + 1, 40-47 bound, 48-55 age. 0 is an empty slot.
+    /// Bits 0-15 move, 16-31 score, 32-39 depth + 1, 40-41 bound, 42-49 age, 50-63 eval. 0 is an
+    /// empty slot.
     fn pack(self) -> u64 {
+        let eval = self.eval.filter(|e| e.abs() < EVAL_LIMIT).unwrap_or(-EVAL_LIMIT);
         self.mv.0 as u64
             | (self.score as u16 as u64) << 16
             | (self.depth as u64 + 1) << 32
             | (self.bound as u64) << 40
-            | (self.age as u64) << 48
+            | (self.age as u64) << 42
+            | (eval as u64) << 50
     }
 
     #[inline(always)]
@@ -35,12 +43,13 @@ impl TtEntry {
             mv: Move(data as u16),
             score: (data >> 16) as i16,
             depth: ((data >> 32) as u8).wrapping_sub(1) as i8,
-            bound: match (data >> 40) as u8 {
+            bound: match (data >> 40) & 3 {
                 0 => Bound::Exact,
                 1 => Bound::Lower,
                 _ => Bound::Upper,
             },
-            age: (data >> 48) as u8,
+            age: (data >> 42) as u8,
+            eval: Some((data as i64 >> 50) as i32).filter(|&e| e != -EVAL_LIMIT),
         }
     }
 }
@@ -126,7 +135,8 @@ impl TranspositionTable {
     }
 
     #[inline(always)]
-    pub fn store(&self, key: u64, mv: Move, score: i32, depth: i32, bound: Bound, ply: usize) {
+    #[allow(clippy::too_many_arguments)] // the entry's fields plus the node's ply
+    pub fn store(&self, key: u64, mv: Move, score: i32, depth: i32, bound: Bound, ply: usize, eval: Option<i32>) {
         let age = self.age;
         let b = &self.buckets[self.index(key)].0;
         let slots = [b[0].load(), b[1].load()];
@@ -149,6 +159,7 @@ impl TranspositionTable {
             depth: depth.clamp(0, 127) as i8,
             bound,
             age,
+            eval,
         }
         .pack();
         b[slot].data.store(data, Relaxed);
@@ -192,7 +203,7 @@ mod tests {
     fn test_store_probe_and_mate_adjust() {
         let mut tt = TranspositionTable::new(1);
         let m = Move::new(12, 28, Move::DOUBLE_PAWN_PUSH);
-        tt.store(42, m, 29_990, 5, Bound::Exact, 4);
+        tt.store(42, m, 29_990, 5, Bound::Exact, 4, None);
         let e = tt.probe(42, 2).unwrap();
         assert_eq!((e.mv, e.depth, e.bound), (m, 5, Bound::Exact));
         // Mate in 10 plies from ply 4 is mate in 12 plies seen from ply 2.
@@ -204,12 +215,20 @@ mod tests {
 
     #[test]
     fn test_pack_roundtrip() {
-        for (score, depth, bound, age) in [(-29_999, 0, Bound::Upper, 255), (0, 127, Bound::Exact, 0), (31_000, 1, Bound::Lower, 7)] {
-            let e = TtEntry { mv: Move(0xBEEF), score, depth, bound, age };
+        for (score, depth, bound, age, eval) in [
+            (-29_999, 0, Bound::Upper, 255, Some(-8191)),
+            (0, 127, Bound::Exact, 0, None),
+            (31_000, 1, Bound::Lower, 7, Some(8191)),
+            (-1, 5, Bound::Upper, 128, Some(-1)),
+        ] {
+            let e = TtEntry { mv: Move(0xBEEF), score, depth, bound, age, eval };
             let u = TtEntry::unpack(e.pack());
-            assert_eq!((u.mv, u.score, u.depth, u.bound, u.age), (e.mv, score, depth, bound, age));
+            assert_eq!((u.mv, u.score, u.depth, u.bound, u.age, u.eval), (e.mv, score, depth, bound, age, eval));
             assert_ne!(e.pack(), 0);
         }
+        // Out of range: kept as no eval, never as a wrong one.
+        let e = TtEntry { mv: Move(1), score: 0, depth: 1, bound: Bound::Exact, age: 0, eval: Some(8192) };
+        assert_eq!(TtEntry::unpack(e.pack()).eval, None);
         assert_eq!(TtEntry::unpack(0).depth, -1);
     }
 
@@ -217,9 +236,9 @@ mod tests {
     fn test_mixed_words_are_no_entry() {
         // Two threads writing the same slot at once can leave the words of different entries.
         let tt = TranspositionTable::new(1);
-        tt.store(1, Move(7), 50, 9, Bound::Exact, 0);
+        tt.store(1, Move(7), 50, 9, Bound::Exact, 0, None);
         let check = tt.buckets[0].0[0].check.load(Relaxed);
-        tt.store(2, Move(8), 60, 10, Bound::Exact, 0);
+        tt.store(2, Move(8), 60, 10, Bound::Exact, 0, None);
         tt.buckets[0].0[0].check.store(check, Relaxed);
         assert!(tt.probe(1, 0).is_none() && tt.probe(2, 0).is_none());
     }
@@ -230,17 +249,17 @@ mod tests {
         let mut tt = TranspositionTable::new(1);
         // Small keys all map to bucket 0 (index is the high half of key * len).
         let key = |k: u64| k + 1;
-        tt.store(key(0), Move::NULL, 0, 20, Bound::Exact, 0);
+        tt.store(key(0), Move::NULL, 0, 20, Bound::Exact, 0, None);
         // Shallow entries of other positions (qsearch) rotate through slot 1 only.
         for k in 1..10 {
-            tt.store(key(k), Move::NULL, 0, 0, Bound::Upper, 0);
+            tt.store(key(k), Move::NULL, 0, 0, Bound::Upper, 0, None);
         }
         assert_eq!(tt.probe(key(0), 0).map(|e| e.depth), Some(20));
         assert_eq!(tt.probe(key(9), 0).map(|e| e.depth), Some(0));
         assert!(tt.probe(key(8), 0).is_none());
         // A new search lets slot 0 be replaced.
         tt.new_search();
-        tt.store(key(10), Move::NULL, 0, 1, Bound::Exact, 0);
+        tt.store(key(10), Move::NULL, 0, 1, Bound::Exact, 0, None);
         assert!(tt.probe(key(0), 0).is_none());
     }
 
@@ -248,11 +267,11 @@ mod tests {
     fn test_qsearch_exact_keeps_deep_entry() {
         let tt = TranspositionTable::new(1);
         let m = Move::new(12, 28, Move::DOUBLE_PAWN_PUSH);
-        tt.store(42, m, 50, 9, Bound::Lower, 0);
-        tt.store(42, Move::NULL, 10, 0, Bound::Exact, 0);
+        tt.store(42, m, 50, 9, Bound::Lower, 0, None);
+        tt.store(42, Move::NULL, 10, 0, Bound::Exact, 0, None);
         assert_eq!(tt.probe(42, 0).unwrap().depth, 9);
         // An exact main-search score still replaces it.
-        tt.store(42, m, 20, 3, Bound::Exact, 0);
+        tt.store(42, m, 20, 3, Bound::Exact, 0, None);
         assert_eq!(tt.probe(42, 0).unwrap().depth, 3);
     }
 }

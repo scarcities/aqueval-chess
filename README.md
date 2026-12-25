@@ -3,7 +3,7 @@
 A UCI-compatible chess engine written in Rust (edition 2021). aqueval chess combines legal bitboard move generation, modern game-tree search, and NNUE evaluation. Built for local play, benchmarking, and engine development.
 
 - **Website & Browser Play:** [aqueval.com/chess](https://aqueval.com/chess) (WebAssembly demo, SPRT log, ratings, roadmap) · [Research notes](https://aqueval.com/research/nnue-endgame-drift-sprt) · Live bot [@aqueval-chess](https://lichess.org/@/aqueval-chess)
-- **Strength (v1.1.0):** Listed on [CCRL 40/15](https://computerchess.org.uk/ccrl/4040/cgi/engine_details.cgi?print=Details&each_game=0&eng=Aqueval%201.1.0%2064-bit) (3207 ± 148 provisional, 12 games) and [Computer Chess Index](https://computer-chess-index.github.io/cci/EngineDetails.html?engine=Aqueval) (E1 VLTC 3147); ~3120 Elo internal estimate vs Stockfish 17 (UCI_Elo 3190, 60+0.6, 1000 games).
+- **Strength (v1.1.0):** Listed on [CCRL 40/15](https://computerchess.org.uk/ccrl/4040/cgi/engine_details.cgi?print=Details&each_game=0&eng=Aqueval%201.1.0%2064-bit) (3206 ± 80 provisional, 41 games) and [Computer Chess Index](https://computer-chess-index.github.io/cci/EngineDetails.html?engine=Aqueval) (E1 VLTC 3144); ~3120 Elo internal estimate vs Stockfish 17 (UCI_Elo 3190, 60+0.6, 1000 games).
 - **Platforms:** Linux and Windows (x86-64), macOS (Apple Silicon). AVX2 is detected at run time; CPUs without it use scalar inference with identical results at about half the speed.
 
 ## Download

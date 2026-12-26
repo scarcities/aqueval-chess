@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Speed: net evals are kept in a small cache (bench unchanged)
+- A node that is cut by its static eval alone (stand pat, reverse futility) leaves no transposition table entry, so the net ran again at the next visit: 25.5 % of all evals in 60 game positions with 400,000 nodes each were repeats. Every search thread now keeps 131,072 evals (1 MB), which catches most of them.
+- The search is the same node for node: every info line of 400 game positions to depth 14 agrees. Time against the previous entry on game positions with 400,000 nodes each, no profile: 0.957 [0.944, 0.982] on the reference machine (50 pairs, under load), 0.950 [0.935, 0.972] in cycles on an Apple M2 (15 pairs). With wider nets 0.925 [0.859, 0.966] (768) and 0.959 [0.923, 0.977] (1024) on the reference machine, 0.913 and 0.926 on the M2. Strength not measured yet.
+
 ### Handcrafted evaluation removed, clean-up (bench unchanged, 286012)
 - The handcrafted eval, the build without a net (`--no-default-features`) and the option `UseNNUE` are gone. Every search change used to need two bench numbers and two test runs; the net has been the default since 2026-10-26.
 - Unused functions and the nets before gen-4a are deleted from the tree; the git history keeps them.

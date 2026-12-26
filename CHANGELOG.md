@@ -6,9 +6,21 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: nine winners of the third lab round, correction history learns from the node's own eval (bench 286012 → 216919)
+- Singular extensions: two plies when every other move is more than 40 cp below the singular bound (not in PV nodes); one ply less for a TT move that is not singular where the node should fail high anyway.
+- Transposition table: an entry of the same position and search keeps its place only if it is more than three plies deeper than the new one.
+- No null move when the TT says the score is below beta.
+- Late move pruning reaches depth 10 and starts after 3 + depth² / 4 quiet moves instead of (3 + depth²) / 2 when the eval is not improving.
+- Late move reductions: one ply more when more than three replies to this node's moves have failed high.
+- History: a quiet move that cuts from the TT earns it too, and a cutoff more than 60 cp above beta counts as one ply deeper.
+- Quiescence in check: once an evasion avoids mate, quiet evasions are skipped.
+- The correction history learns from the eval the node started with. Before, that eval was worked out again from corrections that had moved on in the subtree since.
+- 41 ideas were measured at once in 300 matches between random combinations and their opposites (12,000 games, 8+0.08); each of the nine above one standard error went into the joint SPRT.
+- SPRT 8+0.08 [0, 10], 16 MB, together with the net eval cache below, vs main c46f966: +32.1 ± 14.4 Elo (nElo +58.2 ± 25.9), H1 after 694 games (2026-12-26). No time losses. A test stopped this early overestimates the gain. The tested build had the ideas as switches; this code searches the same nodes in 400 positions and takes 2.7 % less time. Not yet confirmed at 20+0.2.
+
 ### Speed: net evals are kept in a small cache (bench unchanged)
 - A node that is cut by its static eval alone (stand pat, reverse futility) leaves no transposition table entry, so the net ran again at the next visit: 25.5 % of all evals in 60 game positions with 400,000 nodes each were repeats. Every search thread now keeps 131,072 evals (1 MB), which catches most of them.
-- The search is the same node for node: every info line of 400 game positions to depth 14 agrees. Time against the previous entry on game positions with 400,000 nodes each, no profile: 0.957 [0.944, 0.982] on the reference machine (50 pairs, under load), 0.950 [0.935, 0.972] in cycles on an Apple M2 (15 pairs). With wider nets 0.925 [0.859, 0.966] (768) and 0.959 [0.923, 0.977] (1024) on the reference machine, 0.913 and 0.926 on the M2. Strength not measured yet.
+- The search is the same node for node: every info line of 400 game positions to depth 14 agrees. Time against the previous entry on game positions with 400,000 nodes each, no profile: 0.957 [0.944, 0.982] on the reference machine (50 pairs, under load), 0.950 [0.935, 0.972] in cycles on an Apple M2 (15 pairs). With wider nets 0.925 [0.859, 0.966] (768) and 0.959 [0.923, 0.977] (1024) on the reference machine, 0.913 and 0.926 on the M2. Tested together with the entry above.
 
 ### Handcrafted evaluation removed, clean-up (bench unchanged, 286012)
 - The handcrafted eval, the build without a net (`--no-default-features`) and the option `UseNNUE` are gone. Every search change used to need two bench numbers and two test runs; the net has been the default since 2026-10-26.

@@ -143,9 +143,10 @@ impl TranspositionTable {
         let slot = hit.unwrap_or_else(|| (0..BUCKET).min_by_key(|&i| worth(slots[i].1)).unwrap());
         let old = TtEntry::unpack(slots[slot].1);
         let same = hit.is_some();
-        // Keep a deeper entry of the same position and search unless the new one is exact (from
-        // the main search: a qsearch score is no substitute for a deep one, exact or not).
-        if same && old.age == age && depth < old.depth as i32 && (bound != Bound::Exact || depth == 0) {
+        // Keep an entry of the same position and search that is more than three plies deeper, unless
+        // the new one is exact (from the main search: a qsearch score is no substitute for a deep
+        // one, exact or not).
+        if same && old.age == age && depth + 3 < old.depth as i32 && (bound != Bound::Exact || depth == 0) {
             return;
         }
         let data = TtEntry {

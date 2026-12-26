@@ -222,6 +222,8 @@ pub(crate) struct Heuristics {
     null_at: [bool; MAX_PLY],
     /// `excluded[ply]`: move skipped at `ply` during a singular-extension search (NULL if none).
     excluded: [Move; MAX_PLY],
+    /// Nodes that failed high at each ply since its grandparent was entered.
+    cut_count: [u32; MAX_PLY],
 }
 
 impl Heuristics {
@@ -238,6 +240,7 @@ impl Heuristics {
             cont: vec![0; 12 * 64 * 12 * 64],
             null_at: [false; MAX_PLY],
             excluded: [Move::NULL; MAX_PLY],
+            cut_count: [0; MAX_PLY],
         })
     }
 
@@ -637,6 +640,10 @@ fn alpha_beta(
         return ctx.eval.evaluate(board);
     }
 
+    if let Some(c) = ctx.heur.cut_count.get_mut(ply + 2) {
+        *c = 0;
+    }
+
     let key = board.zobrist_hash();
     let excluded = ctx.heur.excluded[ply];
     let mut tt_move = Move::NULL;
@@ -657,6 +664,12 @@ fn alpha_beta(
                 Bound::Upper => score <= alpha,
             }
         {
+            // A quiet move that cuts from the TT earns history as if it had been searched.
+            if score >= beta && e.mv != Move::NULL && !e.mv.is_capture() && !e.mv.is_promotion() {
+                ctx.heur.threats_at[ply] = board.attacks_of(!board.side_to_move).0;
+                ctx.heur.update(board.side_to_move.index(), ply, e.mv, &[e.mv], depth);
+                ctx.heur.update_cont(board, ply, e.mv, &[e.mv], depth);
+            }
             return score;
         }
     }
@@ -695,6 +708,7 @@ fn alpha_beta(
         && !ctx.heur.null_at[ply - 1]
         && has_non_pawn_material(board)
         && static_eval >= beta
+        && tt_entry.is_none_or(|e| e.bound != Bound::Upper || e.score as i32 >= beta)
         && beta > -MATE_THRESHOLD
     {
         // One ply more for every 200 cp above beta, at most three.
@@ -726,12 +740,12 @@ fn alpha_beta(
     let mut quiets_tried = 0;
     loop {
         // At shallow null-window nodes quiet moves that do not give check are skipped by
-        // late move pruning: after the first (3 + depth²) / 2, or 3 + depth² when improving;
+        // late move pruning: after the first 3 + depth² / 4, or 3 + depth² when improving;
         // futility pruning: when the static eval is so far below alpha that they cannot catch up.
         // Once one of the two applies, it applies to every quiet move still to come.
         if prunable && alpha > -MATE_THRESHOLD {
             let n = picker.picked;
-            let late = depth <= tp::LMP_DEPTH() as usize && n >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize);
+            let late = depth <= tp::LMP_DEPTH() as usize && n >= tp::LMP_BASE() as usize + depth * depth / if improving { 1 } else { 4 };
             let futile = depth <= tp::FUT_DEPTH() as usize
                 && n > 0
                 && static_eval + tp::FUT_MARGIN() * depth as i32 + if improving { tp::FUT_IMPROVING() } else { tp::FUT_OTHER() } <= alpha;
@@ -747,7 +761,7 @@ fn alpha_beta(
         }
         // Singular extension: if every other move fails clearly below the TT score in a
         // shallow search without the TT move, the TT move is the only good one; search it deeper.
-        let mut extension = 0;
+        let mut extension = 0i32;
         if let Some(e) = tt_entry.filter(|_| m == tt_move && ply > 0 && excluded == Move::NULL) {
             let tt_score = e.score as i32;
             if depth >= tp::SE_DEPTH() as usize
@@ -764,11 +778,15 @@ fn alpha_beta(
                     return 0;
                 }
                 if v < singular_beta {
-                    extension = 1;
+                    // Two plies when the others are far worse.
+                    extension = 1 + (!pv_node && v < singular_beta - 40 && ply < ctx.root_depth) as i32;
                 } else if singular_beta >= beta {
                     // Multicut: another move also beats beta without the TT move, so this
                     // node fails high on at least two moves; cut without searching the TT move.
                     return singular_beta;
+                } else if tt_score >= beta || cut_node {
+                    // Not singular, but likely to fail high anyway: one ply less.
+                    extension = -1;
                 }
             }
         }
@@ -788,14 +806,15 @@ fn alpha_beta(
         // null-window search (log formula, one ply less at PV nodes, one more at cut nodes).
         let mut reduction = 0;
         if depth >= 3 && i >= 3 && quiet && !in_check && !board.is_in_check() {
-            reduction = (lmr::reduction(depth, i) + !improving as usize + cut_node as usize)
+            // One ply more also when many replies to this node's moves have failed high.
+            reduction = (lmr::reduction(depth, i) + !improving as usize + cut_node as usize + (ctx.heur.cut_count[ply + 1] > 3) as usize)
                 .saturating_sub(pv_node as usize)
                 .min(depth - 2);
         } else if depth >= 3 && i >= 3 && picker.stage == PICK_BAD_CAPTURES && !in_check && !board.is_in_check() {
             // Captures that lose material come last: one ply less.
             reduction = 1;
         }
-        let score = pvs_child(board, depth - 1 + extension, ply + 1, alpha, beta, (i > 0).then_some(reduction), cut_node, ctx);
+        let score = pvs_child(board, (depth as i32 - 1 + extension) as usize, ply + 1, alpha, beta, (i > 0).then_some(reduction), cut_node, ctx);
         ctx.eval.unmake_move(board, m, &undo);
 
         if ctx.stop_flag.load(Ordering::Relaxed) {
@@ -807,8 +826,11 @@ fn alpha_beta(
             quiets_tried += 1;
         }
         if score >= beta {
+            ctx.heur.cut_count[ply] += 1;
             if !m.is_capture() {
                 ctx.heur.find_threats(board, ply);
+                // A clear cutoff counts as one ply deeper.
+                let depth = depth + (score > beta + 60) as usize;
                 ctx.heur.update(board.side_to_move.index(), ply, m, &tried_quiets[..quiets_tried], depth);
                 if let Some(c) = ctx.heur.counter_slot(board, ply) {
                     *c = m;
@@ -1030,7 +1052,8 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     list.sort_unstable_by_key(|m| std::cmp::Reverse((order(m), m.0)));
 
     for &m in list.iter() {
-        if !in_check && !noisy(&m) {
+        // Quiet evasions come last: once a move avoids mate, they are skipped.
+        if !noisy(&m) && (!in_check || best_score > -MATE_THRESHOLD) {
             break;
         }
         // Moves that lose material cannot raise a stand-pat score.

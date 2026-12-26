@@ -45,8 +45,8 @@ tunables! {
     RFP_MARGIN = 86, 30, 160;
     // Null move: reduction 3 + depth / NMP_DIV (base fixed at 3), plus up to 3 by the eval's lead over beta.
     NMP_DIV = 3, 2, 8;
-    // Late move pruning: quiet moves after (LMP_BASE + depth²) / (2 - improving).
-    LMP_DEPTH = 6, 3, 10;
+    // Late move pruning: quiet moves after LMP_BASE + depth², or LMP_BASE + depth² / 4 when not improving.
+    LMP_DEPTH = 10, 3, 14;
     LMP_BASE = 3, 1, 8;
     // SEE pruning margins per ply (captures, quiet moves), negative.
     SEE_DEPTH = 6, 3, 10;

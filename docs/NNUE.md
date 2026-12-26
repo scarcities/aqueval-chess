@@ -40,8 +40,13 @@ White's view:  (c == White ? 0 : 1) * 384 + t * 64 + s
 Black's view:  (c == Black ? 0 : 1) * 384 + t * 64 + (s ^ 56)
 ```
 
-This is the "Chess768" layout bullet uses with side-to-move-relative data, so nets from
-bullet and from `scripts/nnue/train.py` are interchangeable.
+Mirrored inputs: when the view's own king stands on files e-h, `s` is also flipped left to right
+(`s ^ 7`), so the own king always stands on files a-d and every position also teaches its mirror
+image. Such a net is as large as a plain one; the last byte of its padding is 1, and the engine
+reads the shape off that byte, so it plays both. A king crossing between files d and e rebuilds its
+own view.
+
+Without mirroring this is the "Chess768" layout bullet uses with side-to-move-relative data.
 
 ### Quantised inference
 
@@ -69,8 +74,8 @@ plain x86-64; the reference machine has AVX2. No AVX-512 path (the target has no
 
 ## Net file format
 
-No header. Little-endian i16, in this order, then zero padding to a multiple of 64 bytes (a
-non-zero byte there marks a net of another shape, which the engine rejects):
+No header. Little-endian i16, in this order, then zero padding to a multiple of 64 bytes (the
+last byte is 1 in a net with mirrored inputs; anything else there and the engine rejects the file):
 
 ```
 feature weights  768 × 256   feature-major: weight[f * 256 + h]

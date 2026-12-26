@@ -50,6 +50,9 @@ pub struct Network {
     pub output_bias: i16,
     /// Every output weight is within ±128, so the AVX2 path may multiply in i16.
     small_output_weights: bool,
+    /// Trained with mirrored inputs: a view whose own king stands on files e-h is flipped left to right, so the
+    /// own king always stands on files a-d and every position also teaches its mirror image.
+    mirrored: bool,
 }
 
 /// Bytes of the net data before padding: all i16, little-endian.
@@ -57,8 +60,8 @@ pub const NET_BYTES: usize = 2 * (INPUTS * HIDDEN + HIDDEN + 2 * HIDDEN + 1);
 /// bullet pads `quantised.bin` to a multiple of 64 bytes.
 pub const NET_BYTES_PADDED: usize = NET_BYTES.div_ceil(64) * 64;
 
-/// Index of the feature for `piece` on `sq`, seen from `perspective`: own pieces first, then
-/// enemy pieces, each P N B R Q K × 64 squares; Black's view is mirrored vertically so that
+/// Index of the feature for `piece` on `sq`, seen from `perspective` and not mirrored (see `Network::mirror`): own pieces
+/// first, then enemy pieces, each P N B R Q K × 64 squares; Black's view is mirrored vertically so that
 /// both sides see their own pieces moving "up" the board.
 #[inline(always)]
 pub fn feature_index(perspective: Color, piece: Piece, sq: u8) -> usize {
@@ -68,8 +71,8 @@ pub fn feature_index(perspective: Color, piece: Piece, sq: u8) -> usize {
 }
 
 impl Network {
-    /// Parses a net file. Accepts the exact size or bullet's 64-byte padded size. The padding must
-    /// be zero: nets of another shape but the same size (mirrored inputs) end in a non-zero byte.
+    /// Parses a net file. Accepts the exact size or bullet's 64-byte padded size. The padding must be zero;
+    /// only in a net with mirrored inputs, which is just as large, its last byte is 1.
     pub fn from_bytes(bytes: &[u8]) -> Result<Box<Network>, String> {
         if bytes.len() != NET_BYTES && bytes.len() != NET_BYTES_PADDED {
             return Err(format!(
@@ -80,9 +83,11 @@ impl Network {
                 HIDDEN
             ));
         }
-        if bytes[NET_BYTES..].iter().any(|&b| b != 0) {
-            return Err("not a plain net: the bytes after the last weight are not zero".into());
-        }
+        let mirrored = match &bytes[NET_BYTES..] {
+            [zeros @ .., 1] if zeros.iter().all(|&b| b == 0) => true,
+            padding if padding.iter().all(|&b| b == 0) => false,
+            _ => return Err("net of an unknown shape: unexpected bytes after the last weight".into()),
+        };
         // SAFETY: Network is integers and bools only; all-zero is a valid value (false).
         let mut net: Box<Network> = unsafe { Box::new_zeroed().assume_init() };
         let mut words = bytes[..NET_BYTES]
@@ -107,6 +112,7 @@ impl Network {
             .output_weights
             .iter()
             .all(|row| row.vals.iter().all(|w| (-128..=128).contains(w)));
+        net.mirrored = mirrored;
         Ok(net)
     }
 
@@ -115,7 +121,7 @@ impl Network {
         Self::from_bytes(&bytes)
     }
 
-    /// Serialises the net in the file layout (unpadded). Used by tests and tools.
+    /// Serialises the net in the file layout, padded only if it is mirrored. Used by tests and tools.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(NET_BYTES);
         let rows = self
@@ -129,17 +135,28 @@ impl Network {
             }
         }
         out.extend_from_slice(&self.output_bias.to_le_bytes());
+        if self.mirrored {
+            out.resize(NET_BYTES_PADDED, 0);
+            out[NET_BYTES_PADDED - 1] = 1;
+        }
         out
+    }
+
+    /// 7 when the view with its own king on `king` is flipped left to right, else 0. Xor it to a `feature_index`.
+    #[inline(always)]
+    pub fn mirror(&self, king: u8) -> u16 {
+        if self.mirrored && king & 4 != 0 { 7 } else { 0 }
     }
 
     /// Accumulator for one perspective computed from scratch.
     pub fn refresh(&self, board: &crate::board::Board, perspective: Color) -> Accumulator {
         let mut acc = self.feature_bias;
+        let flip = self.mirror(board.king_square(perspective)) as usize;
         let mut occ = board.occupied();
         while occ.is_not_empty() {
             let sq = occ.pop_lsb();
             let piece = board.piece_at(sq).expect("occupied square has a piece");
-            let row = &self.feature_weights[feature_index(perspective, piece, sq)];
+            let row = &self.feature_weights[feature_index(perspective, piece, sq) ^ flip];
             for (a, w) in acc.vals.iter_mut().zip(row.vals) {
                 *a = a.wrapping_add(w);
             }
@@ -226,16 +243,26 @@ pub(crate) mod tests {
         Network::from_bytes(&bytes).unwrap()
     }
 
+    /// The same net, read as one with mirrored inputs.
+    pub(crate) fn mirrored_net(seed: u64) -> Box<Network> {
+        let mut net = random_net(seed);
+        net.mirrored = true;
+        net
+    }
+
     /// Straightforward float-free reference of the forward pass, independent of `output`.
     fn reference_eval(net: &Network, board: &Board) -> i32 {
         let stm = board.side_to_move;
         let mut sum: i64 = 0;
         for (k, persp) in [stm, !stm].into_iter().enumerate() {
+            // Files counted from the king's side of the board, written out independently of `Network::mirror`.
+            let king = (0..64u8).find(|&sq| board.piece_at(sq) == Some(Piece::new(persp, PieceType::King))).unwrap();
+            let seen = |sq: u8| if net.mirrored && king % 8 >= 4 { sq / 8 * 8 + 7 - sq % 8 } else { sq };
             for h in 0..HIDDEN {
                 let mut a = net.feature_bias.vals[h] as i64;
                 for sq in 0..64u8 {
                     if let Some(p) = board.piece_at(sq) {
-                        a += net.feature_weights[feature_index(persp, p, sq)].vals[h] as i64;
+                        a += net.feature_weights[feature_index(persp, p, seen(sq))].vals[h] as i64;
                     }
                 }
                 let c = a.clamp(0, QA as i64);
@@ -269,19 +296,27 @@ pub(crate) mod tests {
         assert_eq!(Network::from_bytes(&padded).unwrap().to_bytes(), bytes);
         assert!(Network::from_bytes(&bytes[..bytes.len() - 2]).is_err());
         *padded.last_mut().unwrap() = 1;
+        let mirrored = Network::from_bytes(&padded).unwrap();
+        assert!(mirrored.mirrored && !net.mirrored);
+        assert_eq!(mirrored.to_bytes(), padded);
+        *padded.last_mut().unwrap() = 2;
         assert!(Network::from_bytes(&padded).is_err(), "marked as another shape");
+        padded[NET_BYTES..].copy_from_slice(&[1; NET_BYTES_PADDED - NET_BYTES]);
+        assert!(Network::from_bytes(&padded).is_err(), "not a mark");
     }
 
     #[test]
     fn output_matches_reference() {
-        let net = random_net(7);
-        for fen in [
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
-            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-        ] {
+        for (net, fen) in [random_net(7), mirrored_net(7)].iter().flat_map(|net| {
+            [
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+                "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            ]
+            .map(|fen| (net, fen))
+        }) {
             let board = Board::from_fen(fen).unwrap();
-            let expected = reference_eval(&net, &board);
+            let expected = reference_eval(net, &board);
             assert_eq!(net.evaluate_from_scratch(&board), expected, "{fen}");
             let stm = board.side_to_move;
             let (us, them) = (net.refresh(&board, stm), net.refresh(&board, !stm));
@@ -292,9 +327,19 @@ pub(crate) mod tests {
     #[test]
     fn colour_flipped_position_evaluates_the_same() {
         // Perspective features make the eval exactly symmetric under a colour flip.
-        let net = random_net(3);
-        let a = Board::from_fen("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4").unwrap();
-        let b = Board::from_fen("rnbqk2r/pppp1ppp/5n2/2b1p3/4P3/2N2N2/PPPP1PPP/R1BQKB1R b KQkq - 4 4").unwrap();
+        for net in [random_net(3), mirrored_net(3)] {
+            let a = Board::from_fen("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4").unwrap();
+            let b = Board::from_fen("rnbqk2r/pppp1ppp/5n2/2b1p3/4P3/2N2N2/PPPP1PPP/R1BQKB1R b KQkq - 4 4").unwrap();
+            assert_eq!(net.evaluate_from_scratch(&a), net.evaluate_from_scratch(&b));
+        }
+    }
+
+    #[test]
+    fn mirrored_position_evaluates_the_same() {
+        let (net, plain) = (mirrored_net(4), random_net(4));
+        let a = Board::from_fen("r4rk1/1pp2ppp/p1n5/3q4/8/2P2N2/PP3PPP/R2Q1RK1 w - - 0 1").unwrap();
+        let b = Board::from_fen("1kr4r/ppp2pp1/5n1p/4q3/8/2N2P2/PPP3PP/1KR1Q2R w - - 0 1").unwrap();
         assert_eq!(net.evaluate_from_scratch(&a), net.evaluate_from_scratch(&b));
+        assert_ne!(plain.evaluate_from_scratch(&a), plain.evaluate_from_scratch(&b));
     }
 }

@@ -2,9 +2,11 @@ name: Release
 
 # Push a tag like v1.0.0: every platform builds, runs the tests (perft, bench signature) and
 # uploads its binary to a draft GitHub release, which is published by hand after a look.
+# Started by hand it only builds and tests (the binaries are attached to the run, no release).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -45,6 +47,7 @@ jobs:
 
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8

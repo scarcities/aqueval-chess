@@ -4,7 +4,12 @@ on: [push, pull_request]
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # ARM for the NEON kernel, the one Apple computers use.
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -12,9 +17,10 @@ jobs:
           components: clippy
       - run: cargo build --release
       - run: cargo test --release
-      - run: cargo test --release --no-default-features
       - run: AQUEVAL_NO_AVX2=1 cargo test --release
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo clippy --all-targets --no-default-features -- -D warnings
+      # The build the lab and the tuner play with.
+      - run: cargo test --release --features tune
+      - run: cargo clippy --all-targets --features tune -- -D warnings
       - name: Bench
         run: ./target/release/aqueval bench

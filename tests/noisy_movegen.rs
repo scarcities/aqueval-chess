@@ -129,3 +129,45 @@ fn captures_and_quiets_split_the_legal_moves() {
         }
     }
 }
+
+#[test]
+fn gives_check_matches_making_the_move() {
+    // Random games, with starts for castling into check, en passant and promotions; every kind
+    // of move must come up both with and without check.
+    let starts = [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "5k2/8/8/8/8/8/8/4K2R w K - 0 1",
+        "3k4/8/8/8/8/8/8/R3K3 w Q - 0 1",
+        "8/8/8/8/k2Pp2q/8/8/3K4 b - d3 0 1",
+        "8/8/8/1k1pP2R/8/8/8/4K3 w - d6 0 1",
+    ];
+    let mut rng = SplitMix64::new(0xC4EC_C000);
+    let mut seen = [[0u32; 2]; 16];
+    let mut checked = 0;
+    while checked < 50_000 {
+        let mut board = Board::from_fen(starts[(rng.next_u64() % starts.len() as u64) as usize]).unwrap();
+        for _ in 0..150 {
+            let mut moves = MoveList::new();
+            board.generate_legal_moves(&mut moves);
+            for &m in moves.as_slice() {
+                let direct = board.gives_check(m);
+                let undo = board.make_move(m);
+                let check = board.is_in_check();
+                board.unmake_move(m, &undo);
+                assert_eq!(direct, check, "{} {}", board.to_fen(), m.to_uci());
+                seen[m.flags() as usize][check as usize] += 1;
+            }
+            checked += 1;
+            if moves.is_empty() {
+                break;
+            }
+            board.make_move(moves.as_slice()[(rng.next_u64() % moves.len() as u64) as usize]);
+        }
+    }
+    use aqueval::movegen::types::Move;
+    for flags in [Move::QUIET, Move::DOUBLE_PAWN_PUSH, Move::KING_CASTLE, Move::QUEEN_CASTLE, Move::CAPTURE, Move::EN_PASSANT, Move::PROMO_QUEEN, Move::PROMO_CAP_KNIGHT] {
+        assert!(seen[flags as usize].iter().all(|&n| n > 0), "flags {flags}: {:?}", seen[flags as usize]);
+    }
+}

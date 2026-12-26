@@ -6,6 +6,12 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Speed: no work for quiet moves that are skipped anyway (bench unchanged)
+- Whether a quiet move gives check is read off the position (`Board::gives_check`). Late move pruning and futility pruning used to make and take back every move for it.
+- Once late move or futility pruning applies at a node, it applies to every later quiet move, so those that do not give check are dropped before the list is sorted.
+- Move ordering looks up the two continuation history rows, the killers and the history half once per node instead of once per move, and the attacked squares only when a quiet move needs them.
+- The search is the same node for node: every info line of 400 positions to depth 15 agrees. Bench time at depth 15, both sides built with a profile: 0.862 [0.856, 0.875] on the reference machine (15 pairs, under load), 0.836 [0.830, 0.840] on a Xeon at 2.2 GHz (30 pairs). Apple M2, without a profile: 0.868 [0.863, 0.875].
+
 ### Transposition table: four entries per cache line (bench 289389 → 286012; handcrafted build 580022 → 549312)
 - A bucket holds four entries (64 bytes) instead of two. A new position takes the slot with the least depth, where every search since an entry was written counts as eight plies less. Before, slot 0 kept the deeper entry of the current search only and slot 1 was always replaced.
 - It matters when the table is full: at CCRL 40/15 with 4 threads and 256 MB about five nodes per entry are searched on each move, in our usual tests a quarter of a node.

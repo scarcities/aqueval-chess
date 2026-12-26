@@ -203,6 +203,36 @@ impl Board {
         (attackers & them_occ & !to_bb).is_empty()
     }
 
+    /// Whether `m`, legal here, checks the opponent, read off the position instead of making the move.
+    pub fn gives_check(&self, m: Move) -> bool {
+        let us = self.side_to_move;
+        let ksq = self.king_square(!us);
+        let (from, to) = (Bitboard::from_sq(m.from_sq()), Bitboard::from_sq(m.to_sq()));
+        let own = self.colors[us.index()] & !from;
+        let queens = self.pieces[PieceType::Queen.index()];
+        let mut straights = (self.pieces[PieceType::Rook.index()] | queens) & own;
+        let mut diags = (self.pieces[PieceType::Bishop.index()] | queens) & own;
+        let mut occ = (self.occupied() & !from) | to;
+        if m.is_en_passant() {
+            occ &= !Bitboard::from_sq(if us == Color::White { m.to_sq() - 8 } else { m.to_sq() + 8 });
+        } else if m.is_castle() {
+            // The rook leaves its corner for the square the king passed over.
+            let (corner, passed) = if m.is_king_castle() { (m.to_sq() + 1, m.to_sq() - 1) } else { (m.to_sq() - 2, m.to_sq() + 1) };
+            let (corner, passed) = (Bitboard::from_sq(corner), Bitboard::from_sq(passed));
+            occ = (occ & !corner) | passed;
+            straights = (straights & !corner) | passed;
+        }
+        match m.promotion_piece().or(self.piece_at(m.from_sq()).map(|p| p.piece_type)) {
+            Some(PieceType::Pawn) if get_pawn_attacks(us, m.to_sq()).contains(ksq) => return true,
+            Some(PieceType::Knight) if get_knight_attacks(m.to_sq()).contains(ksq) => return true,
+            Some(PieceType::Bishop) => diags |= to,
+            Some(PieceType::Rook) => straights |= to,
+            Some(PieceType::Queen) => (straights, diags) = (straights | to, diags | to),
+            _ => {}
+        }
+        ((get_rook_attacks(ksq, occ) & straights) | (get_bishop_attacks(ksq, occ) & diags)).is_not_empty()
+    }
+
     fn generate<const MODE: u8>(&self, moves: &mut MoveList) {
         let quiets = MODE == GEN_ALL || MODE == GEN_QUIETS; // non-capturing moves of every kind
         let captures = MODE != GEN_QUIETS;

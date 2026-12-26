@@ -193,7 +193,8 @@ fn piece_index(board: &Board, color: Color) -> usize {
 pub(crate) struct Heuristics {
     killers: [[Move; 2]; MAX_PLY],
     history: [[[[i32; 64]; 64]; 4]; 2],
-    /// Squares the opponent attacks at each ply on the current path, for `threat_class`.
+    /// Squares the opponent attacks at each ply on the current path, for `threat_class`; 0 until
+    /// `find_threats` (a capture that cuts never needs them).
     threats_at: [u64; MAX_PLY],
     /// Move made at each ply on the current path (NULL for a null move), for counter moves.
     moves_at: [Move; MAX_PLY],
@@ -257,6 +258,13 @@ impl Heuristics {
         }
     }
 
+    /// Fills in `threats_at[ply]` for this position unless it is there already.
+    fn find_threats(&mut self, board: &Board, ply: usize) {
+        if self.threats_at[ply] == 0 {
+            self.threats_at[ply] = board.attacks_of(!board.side_to_move).0;
+        }
+    }
+
     /// 2 if the opponent attacks the origin of `m`, plus 1 if they attack its target.
     fn threat_class(&self, ply: usize, m: Move) -> usize {
         let t = self.threats_at[ply];
@@ -279,20 +287,39 @@ impl Heuristics {
             .map_or(NO_PIECE, |p| p.color.index() * 6 + p.piece_type.index());
     }
 
-    /// Index into `cont` for move `m` following the move made `back` plies earlier, if any.
-    fn cont_index(&self, board: &Board, ply: usize, back: usize, m: Move) -> Option<usize> {
+    /// The part of `cont` for replies to the move made `back` plies earlier, if any: [piece][to].
+    fn cont_row(&self, ply: usize, back: usize) -> Option<std::ops::Range<usize>> {
         let prev_ply = ply.checked_sub(back)?;
         let prev_piece = self.piece_at_ply[prev_ply];
-        let piece = board.piece_at(m.from_sq())?;
-        (prev_piece != NO_PIECE).then(|| {
-            let prev_to = self.moves_at[prev_ply].to_sq() as usize;
-            let cur = piece.color.index() * 6 + piece.piece_type.index();
-            ((prev_piece * 64 + prev_to) * 12 + cur) * 64 + m.to_sq() as usize
-        })
+        let start = (prev_piece * 64 + self.moves_at[prev_ply].to_sq() as usize) * 768;
+        (prev_piece != NO_PIECE).then_some(start..start + 768)
     }
 
-    fn cont_score(&self, board: &Board, ply: usize, m: Move) -> i32 {
-        [1, 2].iter().filter_map(|&b| self.cont_index(board, ply, b, m)).map(|i| self.cont[i]).sum()
+    /// Index of `m` in a `cont_row`.
+    fn cont_col(board: &Board, m: Move) -> Option<usize> {
+        let piece = board.piece_at(m.from_sq())?;
+        Some((piece.color.index() * 6 + piece.piece_type.index()) * 64 + m.to_sq() as usize)
+    }
+
+    /// Ordering key of a quiet move by killers, counter move and history. Looks up what all
+    /// quiet moves of the node share only once.
+    fn quiet_key<'a>(&'a self, board: &'a Board, counter: Move, ply: usize) -> impl Fn(Move) -> i32 + 'a {
+        let [k0, k1] = self.killers[ply];
+        let history = &self.history[board.side_to_move.index()];
+        let rows = [1, 2].map(|back| self.cont_row(ply, back).map(|r| &self.cont[r]));
+        move |m| {
+            if m == k0 {
+                900_000
+            } else if m == k1 {
+                800_000
+            } else if m == counter {
+                750_000
+            } else {
+                let col = Self::cont_col(board, m).unwrap_or(0);
+                let cont: i32 = rows.iter().flatten().map(|row| row[col]).sum();
+                history[self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize] + 2 * cont
+            }
+        }
     }
 
     /// Rewards the quiet move that failed high and punishes the quiets tried before it,
@@ -302,8 +329,8 @@ impl Heuristics {
         for &m in tried {
             let b = if m == best { bonus } else { -bonus };
             for back in [1, 2] {
-                if let Some(i) = self.cont_index(board, ply, back, m) {
-                    let h = &mut self.cont[i];
+                if let (Some(row), Some(col)) = (self.cont_row(ply, back), Self::cont_col(board, m)) {
+                    let h = &mut self.cont[row.start + col];
                     // Gravity: entries saturate at ±CONT_MAX instead of growing without bound.
                     *h += b - *h * b.abs() / CONT_MAX;
                 }
@@ -357,15 +384,8 @@ impl Heuristics {
         } else if m.is_capture() {
             let base = if see_ge(board, m, 0) { 1_000_000 } else { -1_000_000 };
             base + mvv_lva(board, m)
-        } else if m == self.killers[ply][0] {
-            900_000
-        } else if m == self.killers[ply][1] {
-            800_000
-        } else if m == counter {
-            750_000
         } else {
-            self.history[board.side_to_move.index()][self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize]
-                + 2 * self.cont_score(board, ply, m)
+            self.quiet_key(board, counter, ply)(m)
         }
     }
 }
@@ -459,7 +479,23 @@ impl MovePicker {
         Some(Move(keys[next] as u16))
     }
 
-    fn next(&mut self, board: &Board, heur: &Heuristics, ply: usize) -> Option<Move> {
+    /// Drops the moves left in the current list that `keep` rejects, before they are sorted.
+    /// Returns how many.
+    fn retain(&mut self, keep: impl Fn(Move) -> bool) -> usize {
+        let (mut kept, len) = (self.next, self.list.len());
+        for i in self.next..len {
+            // SAFETY: `score` wrote keys[..len] for the current list.
+            let key = unsafe { self.keys[i].assume_init() };
+            if keep(Move(key as u16)) {
+                self.keys[kept].write(key);
+                kept += 1;
+            }
+        }
+        self.list.truncate(kept);
+        len - kept
+    }
+
+    fn next(&mut self, board: &Board, heur: &mut Heuristics, ply: usize) -> Option<Move> {
         loop {
             match self.stage {
                 PICK_TT => {
@@ -483,8 +519,8 @@ impl MovePicker {
                 PICK_GEN_QUIETS => {
                     self.list.clear();
                     board.generate_quiet_moves(&mut self.list);
-                    let (tt_move, counter) = (self.tt_move, self.counter);
-                    self.score(|m| heur.order_key(board, m, tt_move, counter, ply));
+                    heur.find_threats(board, ply);
+                    self.score(heur.quiet_key(board, self.counter, ply));
                     self.stage = PICK_QUIETS;
                 }
                 PICK_QUIETS => match self.select() {
@@ -631,7 +667,7 @@ fn alpha_beta(
     let counter = ctx.heur.counter_slot(board, ply).map_or(Move::NULL, |c| *c);
     let mut picker = MovePicker::new(if tt_first { tt_move } else { Move::NULL }, counter);
 
-    ctx.heur.threats_at[ply] = board.attacks_of(!board.side_to_move).0;
+    ctx.heur.threats_at[ply] = 0;
     let mut best_move = Move::NULL;
     let mut best_score = -MATE_SCORE;
     let pv_node = beta - alpha > 1;
@@ -672,16 +708,23 @@ fn alpha_beta(
                 }
             }
         }
-        let quiet = !m.is_capture() && m.promotion_piece().is_none() && !ctx.heur.killers[ply].contains(&m);
-        // Late move pruning: at shallow null-window nodes skip quiet moves after the first
-        // (3 + depth²) / 2, or 3 + depth² when the position is improving, unless they give check.
-        if prunable
-            && depth <= tp::LMP_DEPTH() as usize
-            && quiet
-            && alpha > -MATE_THRESHOLD
-            && i >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize)
-            && !gives_check(board, m)
-        {
+        let killers = ctx.heur.killers[ply];
+        let is_quiet = |m: Move| !m.is_capture() && m.promotion_piece().is_none() && !killers.contains(&m);
+        let quiet = is_quiet(m);
+        // At shallow null-window nodes quiet moves that do not give check are skipped by
+        // late move pruning: after the first (3 + depth²) / 2, or 3 + depth² when improving;
+        // futility pruning: when the static eval is so far below alpha that they cannot catch up.
+        let late = depth <= tp::LMP_DEPTH() as usize && i >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize);
+        let futile = || {
+            depth <= tp::FUT_DEPTH() as usize
+                && i > 0
+                && static_eval + tp::FUT_MARGIN() * depth as i32 + if improving { tp::FUT_IMPROVING() } else { tp::FUT_OTHER() } <= alpha
+        };
+        if prunable && quiet && alpha > -MATE_THRESHOLD && (late || futile()) && !board.gives_check(m) {
+            // The same holds for every quiet move still to come.
+            if picker.stage == PICK_QUIETS {
+                picked += picker.retain(|m| !is_quiet(m) || board.gives_check(m));
+            }
             continue;
         }
         // SEE pruning: at shallow null-window nodes skip moves that lose too much material.
@@ -694,19 +737,6 @@ fn alpha_beta(
         ctx.heur.record(board, ply, m);
         let undo = ctx.eval.make_move(board, m);
         ctx.tt.prefetch(board.zobrist_hash());
-        // Futility pruning: at frontier null-window nodes whose static eval is far below
-        // alpha, quiet moves that do not give check cannot catch up.
-        if prunable
-            && depth <= tp::FUT_DEPTH() as usize
-            && i > 0
-            && quiet
-            && alpha > -MATE_THRESHOLD
-            && static_eval + tp::FUT_MARGIN() * depth as i32 + if improving { tp::FUT_IMPROVING() } else { tp::FUT_OTHER() } <= alpha
-            && !board.is_in_check()
-        {
-            ctx.eval.unmake_move(board, m, &undo);
-            continue;
-        }
         // Late move reductions: quiet, non-checking moves late in the list get a shallower
         // null-window search (log formula, one ply less at PV nodes, one more at cut nodes).
         let mut reduction = 0;
@@ -731,6 +761,7 @@ fn alpha_beta(
         }
         if score >= beta {
             if !m.is_capture() {
+                ctx.heur.find_threats(board, ply);
                 ctx.heur.update(board.side_to_move.index(), ply, m, &tried_quiets[..quiets_tried], depth);
                 if let Some(c) = ctx.heur.counter_slot(board, ply) {
                     *c = m;
@@ -812,14 +843,6 @@ pub(crate) fn insufficient_material(board: &Board) -> bool {
         | board.pieces[PieceType::Queen.index()];
     let minors = board.pieces[PieceType::Knight.index()] | board.pieces[PieceType::Bishop.index()];
     heavy.is_empty() && minors.count() <= 1
-}
-
-/// Whether `m` checks the opponent (made and taken back on the board alone).
-fn gives_check(board: &mut Board, m: Move) -> bool {
-    let undo = board.make_move(m);
-    let check = board.is_in_check();
-    board.unmake_move(m, &undo);
-    check
 }
 
 fn has_non_pawn_material(board: &Board) -> bool {
@@ -1384,6 +1407,8 @@ mod tests {
                 let counter = pick(&mut rng, n);
                 let tt_move = if rng.next_u64().is_multiple_of(4) { Move::NULL } else { pick(&mut rng, n) };
 
+                heur.threats_at[ply] = 0;
+                heur.find_threats(&board, ply);
                 let mut want: Vec<Move> = all.as_slice().iter().copied().filter(|&m| m != tt_move).collect();
                 want.sort_unstable_by_key(|&m| std::cmp::Reverse((heur.order_key(&board, m, tt_move, counter, ply), m.0)));
                 if tt_move != Move::NULL {
@@ -1391,7 +1416,7 @@ mod tests {
                 }
                 let mut picker = MovePicker::new(tt_move, counter);
                 let mut got = Vec::new();
-                while let Some(m) = picker.next(&board, &heur, ply) {
+                while let Some(m) = picker.next(&board, &mut heur, ply) {
                     got.push(m);
                 }
                 assert_eq!(got, want, "{}", board.to_fen());

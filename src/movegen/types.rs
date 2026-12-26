@@ -177,6 +177,20 @@ impl MoveList {
         unsafe { std::slice::from_raw_parts_mut(self.moves.as_mut_ptr().cast::<Move>(), self.count) }
     }
 
+    /// Drops the moves `keep` rejects, in order. Returns how many.
+    #[inline(always)]
+    pub fn retain(&mut self, keep: impl Fn(Move) -> bool) -> usize {
+        let moves = self.as_mut_slice();
+        let (mut kept, len) = (0, moves.len());
+        for i in 0..len {
+            let m = moves[i];
+            moves[kept] = m;
+            kept += keep(m) as usize;
+        }
+        self.truncate(kept);
+        len - kept
+    }
+
     /// Keeps the first `n` moves (`n` ≤ `len`).
     #[inline(always)]
     pub fn truncate(&mut self, n: usize) {

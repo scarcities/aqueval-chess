@@ -18,6 +18,15 @@ const GEN_NOISY: u8 = 1;
 const GEN_CAPTURES: u8 = 2;
 const GEN_QUIETS: u8 = 3;
 
+/// What decides whether a move checks the opponent, the same for all moves of a position.
+pub struct CheckInfo {
+    ksq: u8,
+    /// By piece type: the squares it would attack the king from.
+    squares: [Bitboard; 6],
+    /// Our pieces that stand alone between one of our sliders and the king.
+    blockers: Bitboard,
+}
+
 impl Board {
     /// Whether the side to move can legally take en passant on `ep`: some pawn beside the
     /// double-pushed one takes without leaving its king in check. Only then is `ep` part of the
@@ -78,24 +87,23 @@ impl Board {
     /// Every square a piece of `by` attacks.
     pub fn attacks_of(&self, by: Color) -> Bitboard {
         let (own, occ) = (self.colors[by.index()], self.occupied());
-        let mut all = 0;
-        for (i, &pieces) in self.pieces.iter().enumerate() {
-            let mut left = (pieces & own).0;
-            while left != 0 {
-                let sq = left.trailing_zeros() as u8;
-                left &= left - 1;
-                all |= match i {
-                    _ if i == PieceType::Pawn.index() => get_pawn_attacks(by, sq),
-                    _ if i == PieceType::Knight.index() => get_knight_attacks(sq),
-                    _ if i == PieceType::Bishop.index() => get_bishop_attacks(sq, occ),
-                    _ if i == PieceType::Rook.index() => get_rook_attacks(sq, occ),
-                    _ if i == PieceType::Queen.index() => get_queen_attacks(sq, occ),
-                    _ => get_king_attacks(sq),
-                }
-                .0;
-            }
+        let of = |pt: PieceType| self.pieces[pt.index()] & own;
+        let (pawns, queens) = (of(PieceType::Pawn), of(PieceType::Queen));
+        let mut all = get_king_attacks(self.king_square(by))
+            | match by {
+                Color::White => pawns.shift_north_east() | pawns.shift_north_west(),
+                Color::Black => pawns.shift_south_east() | pawns.shift_south_west(),
+            };
+        for sq in of(PieceType::Knight) {
+            all |= get_knight_attacks(sq);
         }
-        Bitboard(all)
+        for sq in of(PieceType::Bishop) | queens {
+            all |= get_bishop_attacks(sq, occ);
+        }
+        for sq in of(PieceType::Rook) | queens {
+            all |= get_rook_attacks(sq, occ);
+        }
+        all
     }
 
     #[inline(always)]
@@ -203,8 +211,40 @@ impl Board {
         (attackers & them_occ & !to_bb).is_empty()
     }
 
-    /// Whether `m`, legal here, checks the opponent, read off the position instead of making the move.
-    pub fn gives_check(&self, m: Move) -> bool {
+    pub fn check_info(&self) -> CheckInfo {
+        let us = self.side_to_move;
+        let ksq = self.king_square(!us);
+        let (own, occ) = (self.colors[us.index()], self.occupied());
+        let of = |pt: PieceType| self.pieces[pt.index()] & own;
+        let (straight, diag) = (get_rook_attacks(ksq, occ), get_bishop_attacks(ksq, occ));
+        // Our sliders that see the king once our first piece on each line is gone.
+        let sliders = (get_rook_attacks(ksq, occ ^ (straight & own)) & (of(PieceType::Rook) | of(PieceType::Queen)))
+            | (get_bishop_attacks(ksq, occ ^ (diag & own)) & (of(PieceType::Bishop) | of(PieceType::Queen)));
+        let mut blockers = Bitboard::EMPTY;
+        for sq in sliders {
+            blockers |= between(ksq, sq) & own;
+        }
+        CheckInfo {
+            ksq,
+            squares: [get_pawn_attacks(!us, ksq), get_knight_attacks(ksq), diag, straight, diag | straight, Bitboard::EMPTY],
+            blockers,
+        }
+    }
+
+    /// Whether `m`, legal here, checks the opponent, read off the position instead of making the
+    /// move. `info` is this position's `check_info`.
+    #[inline(always)]
+    pub fn gives_check(&self, info: &CheckInfo, m: Move) -> bool {
+        if m.is_castle() || m.is_en_passant() || m.is_promotion() {
+            return self.rare_move_gives_check(m);
+        }
+        let (from, to) = (m.from_sq(), m.to_sq());
+        let direct = self.piece_at(from).is_some_and(|p| info.squares[p.piece_type.index()].contains(to));
+        direct || (info.blockers.contains(from) && !line(info.ksq, from).contains(to))
+    }
+
+    /// `gives_check` for moves that change more than one piece or square (any move works).
+    fn rare_move_gives_check(&self, m: Move) -> bool {
         let us = self.side_to_move;
         let ksq = self.king_square(!us);
         let (from, to) = (Bitboard::from_sq(m.from_sq()), Bitboard::from_sq(m.to_sq()));

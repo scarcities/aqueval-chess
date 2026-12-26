@@ -188,11 +188,21 @@ fn piece_index(board: &Board, color: Color) -> usize {
     (hash >> 50) as usize
 }
 
+/// Where a position's entries are in the correction history: the array and how many of it count.
+#[derive(Default)]
+struct CorrSlots([usize; 4], usize);
+
+impl CorrSlots {
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0[..self.1].iter().copied()
+    }
+}
+
 /// Quiet-move ordering data: two killers per ply and butterfly history indexed by
 /// [side][threat class][from][to]. Boxed once per game (kept in the TT between `go`s), never allocated in the tree.
 pub(crate) struct Heuristics {
     killers: [[Move; 2]; MAX_PLY],
-    history: [[[[i32; 64]; 64]; 4]; 2],
+    history: [[[[i16; 64]; 64]; 4]; 2],
     /// Squares the opponent attacks at each ply on the current path, for `threat_class`; 0 until
     /// `find_threats` (a capture that cuts never needs them).
     threats_at: [u64; MAX_PLY],
@@ -209,7 +219,7 @@ pub(crate) struct Heuristics {
     /// (search − static eval) in 1/CORR_GRAIN centipawns, added to the static eval.
     corr: Vec<i32>,
     /// Continuation history [prev piece][prev to][piece][to], flat, shared by the 1- and 2-ply lookups.
-    cont: Vec<i32>,
+    cont: Vec<i16>,
     /// `null_at[ply]`: the move made at `ply` was a null move (no two in a row).
     null_at: [bool; MAX_PLY],
     /// `excluded[ply]`: move skipped at `ply` during a singular-extension search (NULL if none).
@@ -254,7 +264,7 @@ impl Heuristics {
             let class = self.threat_class(ply, q);
             let h = &mut self.history[side][class][q.from_sq() as usize][q.to_sq() as usize];
             // Gravity: entries saturate at ±HIST_MAX, far below the killer scores.
-            *h += b - *h * b.abs() / HIST_MAX;
+            *h = (*h as i32 + b - *h as i32 * b.abs() / HIST_MAX) as i16;
         }
     }
 
@@ -316,8 +326,8 @@ impl Heuristics {
                 750_000
             } else {
                 let col = Self::cont_col(board, m).unwrap_or(0);
-                let cont: i32 = rows.iter().flatten().map(|row| row[col]).sum();
-                history[self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize] + 2 * cont
+                let cont: i32 = rows.iter().flatten().map(|row| row[col] as i32).sum();
+                history[self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize] as i32 + 2 * cont
             }
         }
     }
@@ -332,7 +342,7 @@ impl Heuristics {
                 if let (Some(row), Some(col)) = (self.cont_row(ply, back), Self::cont_col(board, m)) {
                     let h = &mut self.cont[row.start + col];
                     // Gravity: entries saturate at ±CONT_MAX instead of growing without bound.
-                    *h += b - *h * b.abs() / CONT_MAX;
+                    *h = (*h as i32 + b - *h as i32 * b.abs() / CONT_MAX) as i16;
                 }
             }
         }
@@ -340,38 +350,51 @@ impl Heuristics {
 
     /// The entries of this position: pawns, White's pieces, Black's pieces, and the last two
     /// moves unless one is missing (start of the path, null move).
-    fn corr_slots(&self, board: &Board, ply: usize) -> impl Iterator<Item = usize> + Clone {
+    fn corr_slots(&self, board: &Board, ply: usize) -> CorrSlots {
         let side = board.side_to_move.index() * 3 * CORR_SIZE;
+        let moves = self.corr_moves_slot(ply);
+        let slots = [
+            side + pawn_index(board),
+            side + CORR_SIZE + piece_index(board, Color::White),
+            side + 2 * CORR_SIZE + piece_index(board, Color::Black),
+            moves.unwrap_or(0),
+        ];
+        CorrSlots(slots, 3 + moves.is_some() as usize)
+    }
+
+    /// The entry by the last two moves before `ply`.
+    fn corr_moves_slot(&self, ply: usize) -> Option<usize> {
         let made = |back: usize| {
             let p = ply.checked_sub(back)?;
             (self.piece_at_ply[p] != NO_PIECE).then(|| self.piece_at_ply[p] * 64 + self.moves_at[p].to_sq() as usize)
         };
-        let slots = [
-            Some(side + pawn_index(board)),
-            Some(side + CORR_SIZE + piece_index(board, Color::White)),
-            Some(side + 2 * CORR_SIZE + piece_index(board, Color::Black)),
-            made(1).zip(made(2)).map(|(last, before)| CORR_MOVES + last * 768 + before),
-        ];
-        slots.into_iter().flatten()
+        Some(CORR_MOVES + made(1)? * 768 + made(2)?)
     }
 
-    fn correction(&self, board: &Board, ply: usize) -> i32 {
-        let sum: i32 = self.corr_slots(board, ply).map(|i| self.corr[i]).sum();
+    /// Starts loading the child's entry by the last two moves, known as soon as the move at `ply` is
+    /// recorded: that part of the table (2.3 MB) rarely sits in a near cache.
+    fn prefetch_corr(&self, ply: usize) {
+        if let Some(i) = self.corr_moves_slot(ply + 1) {
+            crate::nnue::simd::prefetch(self.corr.as_ptr().wrapping_add(i));
+        }
+    }
+
+    fn correction(&self, slots: &CorrSlots) -> i32 {
+        let sum: i32 = slots.iter().map(|i| self.corr[i]).sum();
         sum.clamp(-CORR_MAX, CORR_MAX) / CORR_GRAIN
     }
 
     /// Moves the correction toward (search score − raw eval), weighted by depth. All its
     /// entries take the same step, the error their sum leaves, so the difference is learned once.
-    fn update_corr(&mut self, board: &Board, ply: usize, static_eval: i32, score: i32, depth: usize) {
+    fn update_corr(&mut self, slots: &CorrSlots, static_eval: i32, score: i32, depth: usize) {
         if score.abs() >= MATE_THRESHOLD {
             return;
         }
-        let raw = static_eval - self.correction(board, ply);
+        let raw = static_eval - self.correction(slots);
         let w = (depth as i32 + 1).min(16);
-        let slots = self.corr_slots(board, ply);
-        let sum: i32 = slots.clone().map(|i| self.corr[i]).sum();
+        let sum: i32 = slots.iter().map(|i| self.corr[i]).sum();
         let step = ((score - raw) * CORR_GRAIN - sum) * w / 256;
-        for i in slots {
+        for i in slots.iter() {
             self.corr[i] = (self.corr[i] + step).clamp(-CORR_MAX, CORR_MAX);
         }
     }
@@ -418,6 +441,14 @@ struct MovePicker {
     picked_here: usize,
     bad: MoveList,
     bad_next: usize,
+    /// Moves handed out so far, plus the quiet ones `skip_quiets` dropped.
+    picked: usize,
+    skip: bool,
+}
+
+/// Quiet moves that late move and futility pruning may skip, unless they give check.
+fn is_quiet(m: Move, killers: &[Move; 2]) -> bool {
+    !m.is_capture() && m.promotion_piece().is_none() && !killers.contains(&m)
 }
 
 impl MovePicker {
@@ -433,6 +464,8 @@ impl MovePicker {
             picked_here: 0,
             bad: MoveList::new(),
             bad_next: 0,
+            picked: 0,
+            skip: false,
         }
     }
 
@@ -464,11 +497,11 @@ impl MovePicker {
         // SAFETY: `score` wrote keys[..n] for the current list.
         let keys = unsafe { std::slice::from_raw_parts_mut(self.keys.as_mut_ptr().cast::<i64>(), n) };
         if self.picked_here < SELECT_THEN_SORT {
-            let mut best = next;
-            for j in next + 1..n {
-                if keys[j] > keys[best] {
-                    best = j;
-                }
+            let (mut best, mut max) = (next, keys[next]);
+            for (j, &key) in keys.iter().enumerate().skip(next + 1) {
+                // No branch: which key is the largest so far is hard to predict.
+                best = std::hint::select_unpredictable(key > max, j, best);
+                max = max.max(key);
             }
             keys.swap(next, best);
         } else if self.picked_here == SELECT_THEN_SORT {
@@ -479,9 +512,18 @@ impl MovePicker {
         Some(Move(keys[next] as u16))
     }
 
-    /// Drops the moves left in the current list that `keep` rejects, before they are sorted.
-    /// Returns how many.
-    fn retain(&mut self, keep: impl Fn(Move) -> bool) -> usize {
+    /// From here on only quiet moves that give check or are killers are handed out: the others
+    /// left are dropped, or never scored if none was generated yet.
+    fn skip_quiets(&mut self, board: &Board, killers: &[Move; 2]) {
+        if self.skip {
+            return;
+        }
+        self.skip = true;
+        if self.stage != PICK_QUIETS {
+            return;
+        }
+        let info = board.check_info();
+        let keep = |m| !is_quiet(m, killers) || board.gives_check(&info, m);
         let (mut kept, len) = (self.next, self.list.len());
         for i in self.next..len {
             // SAFETY: `score` wrote keys[..len] for the current list.
@@ -492,16 +534,16 @@ impl MovePicker {
             }
         }
         self.list.truncate(kept);
-        len - kept
+        self.picked += len - kept;
     }
 
     fn next(&mut self, board: &Board, heur: &mut Heuristics, ply: usize) -> Option<Move> {
-        loop {
+        let m = loop {
             match self.stage {
                 PICK_TT => {
                     self.stage = PICK_GEN_CAPTURES;
                     if self.tt_move != Move::NULL {
-                        return Some(self.tt_move);
+                        break Some(self.tt_move);
                     }
                 }
                 PICK_GEN_CAPTURES => {
@@ -512,29 +554,38 @@ impl MovePicker {
                 }
                 // Captures by MVV-LVA; a losing one (SEE < 0) waits until after the quiet moves.
                 PICK_CAPTURES => match self.select() {
-                    Some(m) if see_ge(board, m, 0) => return Some(m),
+                    Some(m) if see_ge(board, m, 0) => break Some(m),
                     Some(m) => self.bad.push(m),
                     None => self.stage = PICK_GEN_QUIETS,
                 },
                 PICK_GEN_QUIETS => {
                     self.list.clear();
                     board.generate_quiet_moves(&mut self.list);
-                    heur.find_threats(board, ply);
+                    if self.skip {
+                        let (info, killers) = (board.check_info(), heur.killers[ply]);
+                        // The TT move is in the list too: `score` takes it out, it was counted before.
+                        self.picked += self.list.retain(|m| m == self.tt_move || !is_quiet(m, &killers) || board.gives_check(&info, m));
+                    }
+                    if !self.list.is_empty() {
+                        heur.find_threats(board, ply);
+                    }
                     self.score(heur.quiet_key(board, self.counter, ply));
                     self.stage = PICK_QUIETS;
                 }
                 PICK_QUIETS => match self.select() {
-                    Some(m) => return Some(m),
+                    Some(m) => break Some(m),
                     None => self.stage = PICK_BAD_CAPTURES,
                 },
                 // Already in order: they were set aside in MVV-LVA order.
                 _ => {
                     let m = *self.bad.as_slice().get(self.bad_next)?;
                     self.bad_next += 1;
-                    return Some(m);
+                    break Some(m);
                 }
             }
-        }
+        };
+        self.picked += 1;
+        m
     }
 }
 
@@ -620,7 +671,9 @@ fn alpha_beta(
 
     let prunable = beta - alpha == 1 && ply > 0 && !in_check;
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
-    let static_eval = raw_eval.map_or(NO_EVAL, |e| e + ctx.heur.correction(board, ply));
+    // Computed once: neither the position nor the moves before it change until the update below.
+    let corr = if in_check { CorrSlots::default() } else { ctx.heur.corr_slots(board, ply) };
+    let static_eval = raw_eval.map_or(NO_EVAL, |e| e + ctx.heur.correction(&corr));
     ctx.heur.eval_at[ply] = static_eval;
     // "Improving": static eval is higher than at our previous turn (two plies back, or four
     // if we were in check then). Positions getting worse are pruned and reduced more.
@@ -673,11 +726,24 @@ fn alpha_beta(
     let pv_node = beta - alpha > 1;
     let mut tried_quiets = [Move::NULL; 64];
     let mut quiets_tried = 0;
-    let mut picked = 0;
-    while let Some(m) = picker.next(board, ctx.heur, ply) {
+    loop {
+        // At shallow null-window nodes quiet moves that do not give check are skipped by
+        // late move pruning: after the first (3 + depth²) / 2, or 3 + depth² when improving;
+        // futility pruning: when the static eval is so far below alpha that they cannot catch up.
+        // Once one of the two applies, it applies to every quiet move still to come.
+        if prunable && alpha > -MATE_THRESHOLD {
+            let n = picker.picked;
+            let late = depth <= tp::LMP_DEPTH() as usize && n >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize);
+            let futile = depth <= tp::FUT_DEPTH() as usize
+                && n > 0
+                && static_eval + tp::FUT_MARGIN() * depth as i32 + if improving { tp::FUT_IMPROVING() } else { tp::FUT_OTHER() } <= alpha;
+            if late || futile {
+                picker.skip_quiets(board, &ctx.heur.killers[ply]);
+            }
+        }
+        let Some(m) = picker.next(board, ctx.heur, ply) else { break };
         // Index of the move in the ordered list (pruned and excluded moves count too).
-        let i = picked;
-        picked += 1;
+        let i = picker.picked - 1;
         if m == excluded {
             continue;
         }
@@ -708,25 +774,7 @@ fn alpha_beta(
                 }
             }
         }
-        let killers = ctx.heur.killers[ply];
-        let is_quiet = |m: Move| !m.is_capture() && m.promotion_piece().is_none() && !killers.contains(&m);
-        let quiet = is_quiet(m);
-        // At shallow null-window nodes quiet moves that do not give check are skipped by
-        // late move pruning: after the first (3 + depth²) / 2, or 3 + depth² when improving;
-        // futility pruning: when the static eval is so far below alpha that they cannot catch up.
-        let late = depth <= tp::LMP_DEPTH() as usize && i >= (tp::LMP_BASE() as usize + depth * depth) / (2 - improving as usize);
-        let futile = || {
-            depth <= tp::FUT_DEPTH() as usize
-                && i > 0
-                && static_eval + tp::FUT_MARGIN() * depth as i32 + if improving { tp::FUT_IMPROVING() } else { tp::FUT_OTHER() } <= alpha
-        };
-        if prunable && quiet && alpha > -MATE_THRESHOLD && (late || futile()) && !board.gives_check(m) {
-            // The same holds for every quiet move still to come.
-            if picker.stage == PICK_QUIETS {
-                picked += picker.retain(|m| !is_quiet(m) || board.gives_check(m));
-            }
-            continue;
-        }
+        let quiet = is_quiet(m, &ctx.heur.killers[ply]);
         // SEE pruning: at shallow null-window nodes skip moves that lose too much material.
         if prunable && i > 0 && depth <= tp::SEE_DEPTH() as usize && alpha > -MATE_THRESHOLD {
             let margin = if m.is_capture() { tp::SEE_CAPTURE() } else { tp::SEE_QUIET() } * depth as i32;
@@ -735,6 +783,7 @@ fn alpha_beta(
             }
         }
         ctx.heur.record(board, ply, m);
+        ctx.heur.prefetch_corr(ply);
         let undo = ctx.eval.make_move(board, m);
         ctx.tt.prefetch(board.zobrist_hash());
         // Late move reductions: quiet, non-checking moves late in the list get a shallower
@@ -770,7 +819,7 @@ fn alpha_beta(
             }
             if excluded == Move::NULL {
                 if !in_check && !m.is_capture() && score > static_eval {
-                    ctx.heur.update_corr(board, ply, static_eval, score, depth);
+                    ctx.heur.update_corr(&corr, static_eval, score, depth);
                 }
                 store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply, raw_eval);
             }
@@ -782,7 +831,7 @@ fn alpha_beta(
             best_move = m;
         }
     }
-    if picked == 0 {
+    if picker.picked == 0 {
         return if in_check { -MATE_SCORE + ply as i32 } else { draw_score(ply, ctx) }; // mate or stalemate
     }
     // Every move pruned: fall back to the fail-hard bound.
@@ -797,7 +846,7 @@ fn alpha_beta(
     let bound = if best_move == Move::NULL { Bound::Upper } else { Bound::Exact };
     let quiet_best = best_move == Move::NULL || !best_move.is_capture();
     if !in_check && quiet_best && (bound == Bound::Exact || best_score < static_eval) {
-        ctx.heur.update_corr(board, ply, static_eval, best_score, depth);
+        ctx.heur.update_corr(&corr, static_eval, best_score, depth);
     }
     store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply, raw_eval);
     best_score
@@ -913,7 +962,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     }
     let in_check = board.is_in_check();
     if ply >= MAX_PLY - 1 {
-        return if in_check { 0 } else { ctx.eval.evaluate(board) + ctx.heur.correction(board, ply) };
+        return if in_check { 0 } else { ctx.eval.evaluate(board) + ctx.heur.correction(&ctx.heur.corr_slots(board, ply)) };
     }
     // Captures can leave no mating material.
     if insufficient_material(board) {
@@ -946,7 +995,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     let mut best_score = -MATE_SCORE + ply as i32;
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
     if let Some(raw) = raw_eval {
-        let stand_pat = raw + ctx.heur.correction(board, ply);
+        let stand_pat = raw + ctx.heur.correction(&ctx.heur.corr_slots(board, ply));
         if stand_pat >= beta {
             return beta + (stand_pat - beta) / 2; // the eval alone does not prove its full lead
         }
@@ -991,6 +1040,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
             continue;
         }
         ctx.heur.record(board, ply, m); // for the correction history
+        ctx.heur.prefetch_corr(ply);
         let undo = ctx.eval.make_move(board, m);
         ctx.tt.prefetch(board.zobrist_hash());
         let score = -quiescence(board, ply + 1, -beta, -alpha, ctx);
@@ -1216,7 +1266,7 @@ fn iterate(
             let mut depth_best_score = -32000;
 
             // Children only write eval_at from ply 1 on, so the root's entry is set once.
-            ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board, 0) };
+            ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(&ctx.heur.corr_slots(board, 0)) };
             ctx.heur.threats_at[0] = board.attacks_of(!board.side_to_move).0;
             for (i, &m) in candidate_moves.iter().enumerate() {
                 ctx.heur.record(board, 0, m);
@@ -1393,10 +1443,10 @@ mod tests {
                 }
                 let pick = |rng: &mut SplitMix64, n: usize| all.as_slice()[(rng.next_u64() % n as u64) as usize];
                 for h in heur.history.iter_mut().flatten().flatten().flatten() {
-                    *h = (rng.next_u64() % (2 * HIST_MAX as u64 + 1)) as i32 - HIST_MAX;
+                    *h = ((rng.next_u64() % (2 * HIST_MAX as u64 + 1)) as i32 - HIST_MAX) as i16;
                 }
                 for c in heur.cont.iter_mut().step_by(7) {
-                    *c = (rng.next_u64() % (2 * CONT_MAX as u64 + 1)) as i32 - CONT_MAX;
+                    *c = ((rng.next_u64() % (2 * CONT_MAX as u64 + 1)) as i32 - CONT_MAX) as i16;
                 }
                 for back in 1..=2 {
                     heur.piece_at_ply[ply - back] = (rng.next_u64() % 13) as usize % 12;
@@ -1420,6 +1470,18 @@ mod tests {
                     got.push(m);
                 }
                 assert_eq!(got, want, "{}", board.to_fen());
+
+                // Quiet moves skipped after the first k: the same order without them, all counted.
+                let (k, killers) = ((rng.next_u64() % (n as u64 + 1)) as usize, heur.killers[ply]);
+                let mut picker = MovePicker::new(tt_move, counter);
+                let mut got: Vec<Move> = (0..k).filter_map(|_| picker.next(&board, &mut heur, ply)).collect();
+                picker.skip_quiets(&board, &killers);
+                got.extend(std::iter::from_fn(|| picker.next(&board, &mut heur, ply)));
+                let info = board.check_info();
+                let mut place = 0..;
+                want.retain(|&m| place.next().unwrap() < k || m == tt_move || !is_quiet(m, &killers) || board.gives_check(&info, m));
+                assert_eq!(got, want, "skipped after {k}: {}", board.to_fen());
+                assert_eq!(picker.picked, n);
                 checked += 1;
                 board.make_move(all.as_slice()[(rng.next_u64() % n as u64) as usize]);
             }

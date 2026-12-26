@@ -151,8 +151,9 @@ fn gives_check_matches_making_the_move() {
         for _ in 0..150 {
             let mut moves = MoveList::new();
             board.generate_legal_moves(&mut moves);
+            let info = board.check_info();
             for &m in moves.as_slice() {
-                let direct = board.gives_check(m);
+                let direct = board.gives_check(&info, m);
                 let undo = board.make_move(m);
                 let check = board.is_in_check();
                 board.unmake_move(m, &undo);

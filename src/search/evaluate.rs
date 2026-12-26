@@ -11,14 +11,8 @@ pub const QUEEN_VALUE: i32 = 900;
 /// Returns the material value of a piece type in centipawns.
 #[inline(always)]
 pub fn piece_value(pt: PieceType) -> i32 {
-    match pt {
-        PieceType::Pawn => PAWN_VALUE,
-        PieceType::Knight => KNIGHT_VALUE,
-        PieceType::Bishop => BISHOP_VALUE,
-        PieceType::Rook => ROOK_VALUE,
-        PieceType::Queen => QUEEN_VALUE,
-        PieceType::King => 0,
-    }
+    const VALUES: [i32; 6] = [PAWN_VALUE, KNIGHT_VALUE, BISHOP_VALUE, ROOK_VALUE, QUEEN_VALUE, 0];
+    VALUES[pt.index()]
 }
 
 // Tapered evaluation: every term has a middlegame and an endgame value, blended by game phase.

@@ -6,6 +6,15 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Speed: skipped quiet moves are not scored, lookups once per node (bench unchanged)
+- When late move or futility pruning already applies before the quiet moves are generated, those that do not give check are left out before they are scored, not after.
+- `Board::check_info` works out once per node from which squares each piece type checks and which pieces uncover a check; `gives_check` then only looks the move up.
+- The places in the correction history are worked out once per node instead of again for every update, and the entry by the last two moves is prefetched as soon as the move is known.
+- Butterfly and continuation history are 16 instead of 32 bits wide (2.5 → 1.2 MB per thread).
+- Fewer branches the CPU cannot predict: selecting the next move, piece values, attacked squares.
+- The search is the same node for node: every info line of 400 positions to depth 15 agrees. Bench time at depth 15 against the previous entry, both with a profile: 0.927 [0.918, 0.931] on the reference machine (30 pairs, under load), 0.900 [0.895, 0.911] on a Xeon at 2.2 GHz (25 pairs). Both entries together against 25482cb: 0.760 [0.756, 0.764] on the Xeon (30 pairs), 0.792 [0.786, 0.797] on an Apple M2 without a profile.
+- Both entries together vs main 8301fc1: bench time at depth 15 without a profile 0.78 on the reference machine (8 pairs, under load). SPRT 8+0.08 [0, 10], 16 MB: +50.3 ± 17.5 Elo (nElo +90.8 ± 31.1), H1 after 480 games (2026-12-26). A test stopped this early overstates the gain; expected were +15 to +25. In the games the new version searched 0.60 ± 0.06 plies deeper. Three time losses within four seconds (two by main, one by the new version), when the machine stalled for a moment.
+
 ### Speed: no work for quiet moves that are skipped anyway (bench unchanged)
 - Whether a quiet move gives check is read off the position (`Board::gives_check`). Late move pruning and futility pruning used to make and take back every move for it.
 - Once late move or futility pruning applies at a node, it applies to every later quiet move, so those that do not give check are dropped before the list is sorted.

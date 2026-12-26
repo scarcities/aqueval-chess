@@ -384,11 +384,11 @@ impl Heuristics {
 
     /// Moves the correction toward (search score − raw eval), weighted by depth. All its
     /// entries take the same step, the error their sum leaves, so the difference is learned once.
-    fn update_corr(&mut self, slots: &CorrSlots, static_eval: i32, score: i32, depth: usize) {
+    /// `raw` is the eval the node started with: the correction has moved on in its subtree since.
+    fn update_corr(&mut self, slots: &CorrSlots, raw: i32, score: i32, depth: usize) {
         if score.abs() >= MATE_THRESHOLD {
             return;
         }
-        let raw = static_eval - self.correction(slots);
         let w = (depth as i32 + 1).min(16);
         let sum: i32 = slots.iter().map(|i| self.corr[i]).sum();
         let step = ((score - raw) * CORR_GRAIN - sum) * w / 256;
@@ -817,7 +817,7 @@ fn alpha_beta(
             }
             if excluded == Move::NULL {
                 if !in_check && !m.is_capture() && score > static_eval {
-                    ctx.heur.update_corr(&corr, static_eval, score, depth);
+                    ctx.heur.update_corr(&corr, raw_eval.expect("not in check"), score, depth);
                 }
                 store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply, raw_eval);
             }
@@ -844,7 +844,7 @@ fn alpha_beta(
     let bound = if best_move == Move::NULL { Bound::Upper } else { Bound::Exact };
     let quiet_best = best_move == Move::NULL || !best_move.is_capture();
     if !in_check && quiet_best && (bound == Bound::Exact || best_score < static_eval) {
-        ctx.heur.update_corr(&corr, static_eval, best_score, depth);
+        ctx.heur.update_corr(&corr, raw_eval.expect("not in check"), best_score, depth);
     }
     store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply, raw_eval);
     best_score

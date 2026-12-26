@@ -161,6 +161,8 @@ const HIST_MAX: i32 = 16384;
 const NO_PIECE: usize = 12;
 const NO_EVAL: i32 = i32::MIN;
 const CORR_SIZE: usize = 16384;
+/// Where the entries by the last two moves start in the correction history.
+const CORR_MOVES: usize = 2 * 3 * CORR_SIZE;
 const CORR_GRAIN: i32 = 256;
 const CORR_MAX: i32 = 128 * CORR_GRAIN;
 
@@ -187,10 +189,12 @@ fn piece_index(board: &Board, color: Color) -> usize {
 }
 
 /// Quiet-move ordering data: two killers per ply and butterfly history indexed by
-/// [side][from][to]. Boxed once per game (kept in the TT between `go`s), never allocated in the tree.
+/// [side][threat class][from][to]. Boxed once per game (kept in the TT between `go`s), never allocated in the tree.
 pub(crate) struct Heuristics {
     killers: [[Move; 2]; MAX_PLY],
-    history: [[[i32; 64]; 64]; 2],
+    history: [[[[i32; 64]; 64]; 4]; 2],
+    /// Squares the opponent attacks at each ply on the current path, for `threat_class`.
+    threats_at: [u64; MAX_PLY],
     /// Move made at each ply on the current path (NULL for a null move), for counter moves.
     moves_at: [Move; MAX_PLY],
     /// Counter move: the quiet move that last refuted [previous piece (colour·6 + type)][previous to].
@@ -200,8 +204,8 @@ pub(crate) struct Heuristics {
     /// Static eval per ply on the current path (NO_EVAL when in check), for "improving".
     eval_at: [i32; MAX_PLY],
     /// Correction history [side][table][hash], tables: pawn structure, White's pieces, Black's
-    /// pieces. Their sum is the learned (search − static eval)
-    /// in 1/CORR_GRAIN centipawns, added to the static eval.
+    /// pieces; then [last piece][last to][piece before][to before]. Their sum is the learned
+    /// (search − static eval) in 1/CORR_GRAIN centipawns, added to the static eval.
     corr: Vec<i32>,
     /// Continuation history [prev piece][prev to][piece][to], flat, shared by the 1- and 2-ply lookups.
     cont: Vec<i32>,
@@ -215,12 +219,13 @@ impl Heuristics {
     fn new() -> Box<Self> {
         Box::new(Self {
             killers: [[Move::NULL; 2]; MAX_PLY],
-            history: [[[0; 64]; 64]; 2],
+            history: [[[[0; 64]; 64]; 4]; 2],
+            threats_at: [0; MAX_PLY],
             moves_at: [Move::NULL; MAX_PLY],
             counter: [[Move::NULL; 64]; 12],
             piece_at_ply: [NO_PIECE; MAX_PLY],
             eval_at: [NO_EVAL; MAX_PLY],
-            corr: vec![0; 2 * 3 * CORR_SIZE],
+            corr: vec![0; CORR_MOVES + 768 * 768],
             cont: vec![0; 12 * 64 * 12 * 64],
             null_at: [false; MAX_PLY],
             excluded: [Move::NULL; MAX_PLY],
@@ -230,7 +235,7 @@ impl Heuristics {
     /// Start of a new `go` with tables from the previous one: history halves, killers and the
     /// per-path data restart; counter moves and correction history stay.
     fn age(&mut self) {
-        self.history.iter_mut().flatten().flatten().for_each(|h| *h /= 2);
+        self.history.iter_mut().flatten().flatten().flatten().for_each(|h| *h /= 2);
         self.cont.iter_mut().for_each(|h| *h /= 2);
         self.killers = [[Move::NULL; 2]; MAX_PLY];
     }
@@ -245,10 +250,17 @@ impl Heuristics {
         let bonus = (tp::HIST_MUL() * (depth * depth) as i32).min(tp::HIST_MAX());
         for &q in tried {
             let b = if q == m { bonus } else { -bonus };
-            let h = &mut self.history[side][q.from_sq() as usize][q.to_sq() as usize];
+            let class = self.threat_class(ply, q);
+            let h = &mut self.history[side][class][q.from_sq() as usize][q.to_sq() as usize];
             // Gravity: entries saturate at ±HIST_MAX, far below the killer scores.
             *h += b - *h * b.abs() / HIST_MAX;
         }
+    }
+
+    /// 2 if the opponent attacks the origin of `m`, plus 1 if they attack its target.
+    fn threat_class(&self, ply: usize, m: Move) -> usize {
+        let t = self.threats_at[ply];
+        ((t >> m.from_sq() & 1) * 2 + (t >> m.to_sq() & 1)) as usize
     }
 
     /// Slot of the counter move to the previous move, if there was a real previous move.
@@ -299,31 +311,38 @@ impl Heuristics {
         }
     }
 
-    /// The entries of this position: pawns, White's pieces, Black's pieces.
-    fn corr_slots(board: &Board) -> [usize; 3] {
+    /// The entries of this position: pawns, White's pieces, Black's pieces, and the last two
+    /// moves unless one is missing (start of the path, null move).
+    fn corr_slots(&self, board: &Board, ply: usize) -> impl Iterator<Item = usize> + Clone {
         let side = board.side_to_move.index() * 3 * CORR_SIZE;
-        [
-            side + pawn_index(board),
-            side + CORR_SIZE + piece_index(board, Color::White),
-            side + 2 * CORR_SIZE + piece_index(board, Color::Black),
-        ]
+        let made = |back: usize| {
+            let p = ply.checked_sub(back)?;
+            (self.piece_at_ply[p] != NO_PIECE).then(|| self.piece_at_ply[p] * 64 + self.moves_at[p].to_sq() as usize)
+        };
+        let slots = [
+            Some(side + pawn_index(board)),
+            Some(side + CORR_SIZE + piece_index(board, Color::White)),
+            Some(side + 2 * CORR_SIZE + piece_index(board, Color::Black)),
+            made(1).zip(made(2)).map(|(last, before)| CORR_MOVES + last * 768 + before),
+        ];
+        slots.into_iter().flatten()
     }
 
-    fn correction(&self, board: &Board) -> i32 {
-        let sum: i32 = Self::corr_slots(board).iter().map(|&i| self.corr[i]).sum();
+    fn correction(&self, board: &Board, ply: usize) -> i32 {
+        let sum: i32 = self.corr_slots(board, ply).map(|i| self.corr[i]).sum();
         sum.clamp(-CORR_MAX, CORR_MAX) / CORR_GRAIN
     }
 
-    /// Moves the correction toward (search score − raw eval), weighted by depth. All three
+    /// Moves the correction toward (search score − raw eval), weighted by depth. All its
     /// entries take the same step, the error their sum leaves, so the difference is learned once.
-    fn update_corr(&mut self, board: &Board, static_eval: i32, score: i32, depth: usize) {
+    fn update_corr(&mut self, board: &Board, ply: usize, static_eval: i32, score: i32, depth: usize) {
         if score.abs() >= MATE_THRESHOLD {
             return;
         }
-        let raw = static_eval - self.correction(board);
+        let raw = static_eval - self.correction(board, ply);
         let w = (depth as i32 + 1).min(16);
-        let slots = Self::corr_slots(board);
-        let sum: i32 = slots.iter().map(|&i| self.corr[i]).sum();
+        let slots = self.corr_slots(board, ply);
+        let sum: i32 = slots.clone().map(|i| self.corr[i]).sum();
         let step = ((score - raw) * CORR_GRAIN - sum) * w / 256;
         for i in slots {
             self.corr[i] = (self.corr[i] + step).clamp(-CORR_MAX, CORR_MAX);
@@ -345,7 +364,7 @@ impl Heuristics {
         } else if m == counter {
             750_000
         } else {
-            self.history[board.side_to_move.index()][m.from_sq() as usize][m.to_sq() as usize]
+            self.history[board.side_to_move.index()][self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize]
                 + 2 * self.cont_score(board, ply, m)
         }
     }
@@ -565,7 +584,7 @@ fn alpha_beta(
 
     let prunable = beta - alpha == 1 && ply > 0 && !in_check;
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
-    let static_eval = raw_eval.map_or(NO_EVAL, |e| e + ctx.heur.correction(board));
+    let static_eval = raw_eval.map_or(NO_EVAL, |e| e + ctx.heur.correction(board, ply));
     ctx.heur.eval_at[ply] = static_eval;
     // "Improving": static eval is higher than at our previous turn (two plies back, or four
     // if we were in check then). Positions getting worse are pruned and reduced more.
@@ -591,7 +610,8 @@ fn alpha_beta(
         && static_eval >= beta
         && beta > -MATE_THRESHOLD
     {
-        let r = 3 + depth / tp::NMP_DIV() as usize;
+        // One ply more for every 200 cp above beta, at most three.
+        let r = 3 + depth / tp::NMP_DIV() as usize + ((static_eval - beta) / 200).min(3) as usize;
         board.make_null_move();
         ctx.heur.null_at[ply] = true;
         ctx.heur.record(board, ply, Move::NULL);
@@ -611,6 +631,7 @@ fn alpha_beta(
     let counter = ctx.heur.counter_slot(board, ply).map_or(Move::NULL, |c| *c);
     let mut picker = MovePicker::new(if tt_first { tt_move } else { Move::NULL }, counter);
 
+    ctx.heur.threats_at[ply] = board.attacks_of(!board.side_to_move).0;
     let mut best_move = Move::NULL;
     let mut best_score = -MATE_SCORE;
     let pv_node = beta - alpha > 1;
@@ -693,6 +714,9 @@ fn alpha_beta(
             reduction = (lmr::reduction(depth, i) + !improving as usize + cut_node as usize)
                 .saturating_sub(pv_node as usize)
                 .min(depth - 2);
+        } else if depth >= 3 && i >= 3 && picker.stage == PICK_BAD_CAPTURES && !in_check && !board.is_in_check() {
+            // Captures that lose material come last: one ply less.
+            reduction = 1;
         }
         let score = pvs_child(board, depth - 1 + extension, ply + 1, alpha, beta, (i > 0).then_some(reduction), cut_node, ctx);
         ctx.eval.unmake_move(board, m, &undo);
@@ -715,7 +739,7 @@ fn alpha_beta(
             }
             if excluded == Move::NULL {
                 if !in_check && !m.is_capture() && score > static_eval {
-                    ctx.heur.update_corr(board, static_eval, score, depth);
+                    ctx.heur.update_corr(board, ply, static_eval, score, depth);
                 }
                 store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply, raw_eval);
             }
@@ -742,7 +766,7 @@ fn alpha_beta(
     let bound = if best_move == Move::NULL { Bound::Upper } else { Bound::Exact };
     let quiet_best = best_move == Move::NULL || !best_move.is_capture();
     if !in_check && quiet_best && (bound == Bound::Exact || best_score < static_eval) {
-        ctx.heur.update_corr(board, static_eval, best_score, depth);
+        ctx.heur.update_corr(board, ply, static_eval, best_score, depth);
     }
     store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply, raw_eval);
     best_score
@@ -866,7 +890,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     }
     let in_check = board.is_in_check();
     if ply >= MAX_PLY - 1 {
-        return if in_check { 0 } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
+        return if in_check { 0 } else { ctx.eval.evaluate(board) + ctx.heur.correction(board, ply) };
     }
     // Captures can leave no mating material.
     if insufficient_material(board) {
@@ -899,9 +923,9 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     let mut best_score = -MATE_SCORE + ply as i32;
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
     if let Some(raw) = raw_eval {
-        let stand_pat = raw + ctx.heur.correction(board);
+        let stand_pat = raw + ctx.heur.correction(board, ply);
         if stand_pat >= beta {
-            return stand_pat;
+            return beta + (stand_pat - beta) / 2; // the eval alone does not prove its full lead
         }
         alpha = alpha.max(stand_pat);
         best_score = stand_pat;
@@ -943,6 +967,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         if !in_check && !see_ge(board, m, 0) {
             continue;
         }
+        ctx.heur.record(board, ply, m); // for the correction history
         let undo = ctx.eval.make_move(board, m);
         ctx.tt.prefetch(board.zobrist_hash());
         let score = -quiescence(board, ply + 1, -beta, -alpha, ctx);
@@ -1125,6 +1150,9 @@ fn iterate(
     let mut best_score = -MATE_SCORE;
     let mut completed_depth = 0;
     let mut stable = 0usize;
+    // Nodes this thread spent on each root move, [from · 64 + to].
+    let mut root_nodes = vec![0u64; 4096];
+    let slot = |m: Move| m.from_sq() as usize * 64 + m.to_sq() as usize;
 
     let max_depth = limits.depth.unwrap_or(64);
 
@@ -1165,12 +1193,15 @@ fn iterate(
             let mut depth_best_score = -32000;
 
             // Children only write eval_at from ply 1 on, so the root's entry is set once.
-            ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board) };
+            ctx.heur.eval_at[0] = if board.is_in_check() { NO_EVAL } else { ctx.eval.evaluate(board) + ctx.heur.correction(board, 0) };
+            ctx.heur.threats_at[0] = board.attacks_of(!board.side_to_move).0;
             for (i, &m) in candidate_moves.iter().enumerate() {
                 ctx.heur.record(board, 0, m);
                 let undo = ctx.eval.make_move(board, m);
+                let before = ctx.stats.nodes;
                 let score = pvs_child(board, search_depth - 1, 1, alpha, beta_w, (i > 0).then_some(0), false, &mut ctx);
                 ctx.eval.unmake_move(board, m, &undo);
+                root_nodes[slot(m)] += ctx.stats.nodes - before;
 
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
@@ -1246,7 +1277,14 @@ fn iterate(
             if candidate_moves.len() == 1 {
                 break;
             }
-            let soft = if current_depth >= 6 { soft * STABILITY_PCT[stable] / 100 } else { soft };
+            // Less time for a best move that has held for some iterations or took most of the
+            // nodes, more when the other moves took them (200 % at a share of 0, 50 % at 100).
+            let soft = if current_depth >= 6 {
+                let share = (100 * root_nodes[slot(best_move)] / stats.nodes.max(1)).min(100) as u32;
+                soft * STABILITY_PCT[stable] / 100 * (200 - 3 * share / 2) / 100
+            } else {
+                soft
+            };
             let soft = limits.time_limits.hard_limit.map_or(soft, |hard| soft.min(hard));
             if time_used(limits, stats.start_time).is_some_and(|t| t >= soft) {
                 break;
@@ -1331,7 +1369,7 @@ mod tests {
                     break;
                 }
                 let pick = |rng: &mut SplitMix64, n: usize| all.as_slice()[(rng.next_u64() % n as u64) as usize];
-                for h in heur.history.iter_mut().flatten().flatten() {
+                for h in heur.history.iter_mut().flatten().flatten().flatten() {
                     *h = (rng.next_u64() % (2 * HIST_MAX as u64 + 1)) as i32 - HIST_MAX;
                 }
                 for c in heur.cont.iter_mut().step_by(7) {

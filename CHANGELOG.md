@@ -6,6 +6,28 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: losing captures, time by nodes, two corrections, history by threats (bench 354743 → 293631; handcrafted build 626911 → 580022)
+- Captures that lose material (they come last) are searched one ply less at first, from depth 3 and the fourth move on, unless a check is involved.
+- The soft time limit also depends on how many of the nodes the best move took: twice the time at a share of 0 %, half at 100 %.
+- The correction history has one more table, indexed by the last two moves.
+- Quiescence search returns the middle between the static eval and beta when the eval alone is above beta.
+- The butterfly history is split by whether the opponent attacks the square the piece comes from and the one it goes to.
+- Null move pruning reduces one ply more for every 200 cp the static eval is above beta, at most three.
+- Picked from 15 ideas in one run of 24,000 games that switched all of them on and off at random (rule fixed beforehand: lower 95 % bound above 0), then tested together in new games.
+- SPRT 8+0.08 [0, 10] vs main 764a930, one thread, together with the next two entries: +14.6 ± 9.3 Elo (nElo +25.8 ± 16.5), H1 after 1,710 games (2026-12-26). No time losses. Not yet confirmed at 20+0.2.
+
+### Search: static eval kept in the TT (bench unchanged)
+- An entry also holds the static eval of its position before the correction history (14 bits; none in check or from 8192 cp on), so a TT hit that does not cut saves the net evaluation. The search is the same node for node. About 1 % faster on the reference machine.
+
+### UCI: `Threads` (bench unchanged with one thread)
+- Lazy SMP: with `Threads` above 1 (up to 256) every thread searches the same position with its own history tables; only the transposition table is shared. The main thread keeps the time and node limits and answers.
+- The transposition table has no locks. An entry is two atomic words, the first being key ^ data, so an entry torn by two threads writing at once matches no key.
+- 4 threads vs 1 on an Apple M2, 10+0.1: +121 ± 27 Elo over 200 games. With one thread the change costs about 1.5 % speed on the reference machine.
+
+### Speed: NEON kernel, builds with a profile (bench unchanged)
+- aarch64 CPUs compute the net's output with NEON instead of the scalar loop, and prefetch the transposition table. Self-play data generation on an Apple M2 takes 43 % of the time, with a profile 35 %; the data are the same byte for byte. x86-64 is unchanged.
+- `make pgo` (`scripts/pgo.sh`) compiles with a profile of `bench`; the release workflow builds the binaries this way. Bench time on the reference machine 0.965 [0.952, 0.973] of a plain build (150 pairs).
+
 ### gen-3aux512 net, twice as wide (bench 306672 → 354743; handcrafted build unchanged, 626911)
 - New default net `nets/aqueval-gen3aux512-f28729f0.nnue`, (768→512)x2→1: same data, targets and settings as gen-3aux, 512 hidden neurons per side instead of 256. Validation loss 0.008295 → 0.008027. Bench nps −16 % on the reference machine.
 - At a fixed 25,000 nodes per move +55.8 ± 5.4 Elo vs gen-3 over 10,000 games (gen-3aux: +6.7 ± 5.2). Cross-check: the 512-wide build with the gen-3 net padded by zeros searches exactly the tree of the 256-wide build.

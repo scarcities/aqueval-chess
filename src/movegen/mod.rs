@@ -75,6 +75,29 @@ impl Board {
         (get_rook_attacks(sq, occ) & straights & them_occ).is_not_empty()
     }
 
+    /// Every square a piece of `by` attacks.
+    pub fn attacks_of(&self, by: Color) -> Bitboard {
+        let (own, occ) = (self.colors[by.index()], self.occupied());
+        let mut all = 0;
+        for (i, &pieces) in self.pieces.iter().enumerate() {
+            let mut left = (pieces & own).0;
+            while left != 0 {
+                let sq = left.trailing_zeros() as u8;
+                left &= left - 1;
+                all |= match i {
+                    _ if i == PieceType::Pawn.index() => get_pawn_attacks(by, sq),
+                    _ if i == PieceType::Knight.index() => get_knight_attacks(sq),
+                    _ if i == PieceType::Bishop.index() => get_bishop_attacks(sq, occ),
+                    _ if i == PieceType::Rook.index() => get_rook_attacks(sq, occ),
+                    _ if i == PieceType::Queen.index() => get_queen_attacks(sq, occ),
+                    _ => get_king_attacks(sq),
+                }
+                .0;
+            }
+        }
+        Bitboard(all)
+    }
+
     #[inline(always)]
     pub fn is_in_check(&self) -> bool {
         let us = self.side_to_move;

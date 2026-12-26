@@ -43,7 +43,7 @@ tunables! {
     // Reverse futility pruning: depth limit and margin per ply.
     RFP_DEPTH = 6, 3, 10;
     RFP_MARGIN = 86, 30, 160;
-    // Null move: reduction 3 + depth / NMP_DIV (base fixed at 3).
+    // Null move: reduction 3 + depth / NMP_DIV (base fixed at 3), plus up to 3 by the eval's lead over beta.
     NMP_DIV = 3, 2, 8;
     // Late move pruning: quiet moves after (LMP_BASE + depth²) / (2 - improving).
     LMP_DEPTH = 6, 3, 10;

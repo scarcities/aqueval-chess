@@ -116,14 +116,7 @@ impl TranspositionTable {
     /// move does not stall on main memory (the TT probe was ~12 % of bench time).
     #[inline(always)]
     pub fn prefetch(&self, key: u64) {
-        #[cfg(target_arch = "x86_64")]
-        // SAFETY: a prefetch hint never faults; the pointer is in bounds.
-        unsafe {
-            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
-            _mm_prefetch::<_MM_HINT_T0>(self.buckets.as_ptr().add(self.index(key)) as *const i8);
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        let _ = key;
+        crate::nnue::simd::prefetch(self.buckets.as_ptr().wrapping_add(self.index(key)));
     }
 
     #[inline(always)]

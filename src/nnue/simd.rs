@@ -16,6 +16,24 @@ pub fn has_avx2() -> bool {
     }
 }
 
+/// Hints the CPU to load the cache line at `p`. A prefetch never faults, so any pointer is fine.
+#[inline(always)]
+pub fn prefetch<T>(p: *const T) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE is part of x86-64, and the hint does not access the memory architecturally.
+    unsafe {
+        use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+        _mm_prefetch::<_MM_HINT_T0>(p as *const i8);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: as above.
+    unsafe {
+        std::arch::asm!("prfm pldl1keep, [{}]", in(reg) p, options(nostack, preserves_flags, readonly));
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let _ = p;
+}
+
 /// Σ clamp(acc, 0, QA)² · w, the SCReLU output layer for one perspective.
 #[inline]
 pub fn screlu_dot_scalar(acc: &Accumulator, w: &Accumulator) -> i64 {

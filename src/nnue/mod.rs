@@ -4,7 +4,7 @@
 //! This module is always compiled and tested; the search only uses it when the crate is
 //! built with the `nnue` feature (see `search::evaluator`).
 
-mod simd;
+pub(crate) mod simd;
 mod state;
 
 pub use state::NnueState;

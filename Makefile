@@ -1,6 +1,6 @@
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: all build release release-hce test test-hce test-scalar bench perft clippy clean viz
+.PHONY: all build release pgo release-hce test test-hce test-scalar bench perft clippy clean viz
 
 all: release
 
@@ -14,6 +14,10 @@ release:
 ifdef EXE
 	cp target/release/aqueval$(if $(filter Windows_NT,$(OS)),.exe) $(EXE)
 endif
+
+# Release build guided by a profile, as in the published binaries (needs `rustup component add llvm-tools`).
+pgo:
+	./scripts/pgo.sh
 
 # Handcrafted eval only (no net).
 release-hce:

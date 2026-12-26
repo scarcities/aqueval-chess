@@ -1,6 +1,6 @@
 # aqueval chess on macOS (Apple Silicon)
 
-Checks that the default build (NNUE gen-3, scalar kernels: Apple Silicon has no AVX2) builds,
+Checks that the default build (NNUE gen-3, NEON kernel instead of AVX2) builds,
 passes the tests and searches exactly like on Linux.
 
 ## 1. Install Rust

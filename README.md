@@ -38,6 +38,8 @@ cargo test --release
 ./target/release/aqueval
 ```
 
+`make pgo` builds the few percent faster binaries of the releases: same search, compiled with a profile of `bench` (needs `rustup component add llvm-tools`).
+
 The executable starts in **UCI mode**. In its terminal session, try:
 
 ```text

@@ -24,9 +24,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: llvm-tools
       # Tests include perft and the bench signature, which must match on every platform.
       - run: cargo test --release --target ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
+      - run: ./scripts/pgo.sh ${{ matrix.target }}
+        shell: bash
       - name: Package
         shell: bash
         run: |

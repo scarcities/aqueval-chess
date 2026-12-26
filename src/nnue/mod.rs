@@ -157,6 +157,10 @@ impl Network {
                 // SAFETY: `avx2` is only true when the CPU supports AVX2 (see `simd::has_avx2`).
                 return unsafe { simd::screlu_dot_avx2(acc, w) };
             }
+            #[cfg(target_arch = "aarch64")]
+            if self.small_output_weights {
+                return simd::screlu_dot_neon(acc, w);
+            }
             let _ = avx2;
             simd::screlu_dot_scalar(acc, w)
         };

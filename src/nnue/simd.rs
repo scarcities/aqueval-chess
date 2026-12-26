@@ -1,5 +1,6 @@
 //! Vector kernels. The release build targets plain x86-64, so AVX2 is picked at run time:
-//! the `#[target_feature]` functions are only called after `has_avx2()` said yes.
+//! the `#[target_feature]` functions are only called after `has_avx2()` said yes. NEON belongs to every
+//! aarch64 CPU and needs no check.
 
 use super::{Accumulator, HIDDEN, QA};
 
@@ -55,6 +56,28 @@ pub unsafe fn screlu_dot_avx2(acc: &Accumulator, w: &Accumulator) -> i64 {
     lanes.iter().sum()
 }
 
+/// NEON version of `screlu_dot_scalar`, with the same limit |w| ≤ 128 as the AVX2 one. (The compiler does not
+/// find the i16 product on its own: it widens every step of the scalar loop to i32 and the sum to i64.)
+#[cfg(target_arch = "aarch64")]
+pub fn screlu_dot_neon(acc: &Accumulator, w: &Accumulator) -> i64 {
+    use std::arch::aarch64::*;
+    // SAFETY: every aarch64 CPU has NEON; HIDDEN is a multiple of 16, so all loads stay inside the arrays.
+    unsafe {
+        let (zero, qa) = (vdupq_n_s16(0), vdupq_n_s16(QA as i16));
+        // Each i32 lane adds up HIDDEN / 16 products of at most 255² · 128.
+        let mut sum = [vdupq_n_s32(0); 4];
+        for i in (0..HIDDEN).step_by(16) {
+            for k in 0..2 {
+                let c = vminq_s16(vmaxq_s16(vld1q_s16(acc.vals.as_ptr().add(i + 8 * k)), zero), qa);
+                let cw = vmulq_s16(c, vld1q_s16(w.vals.as_ptr().add(i + 8 * k)));
+                sum[2 * k] = vmlal_s16(sum[2 * k], vget_low_s16(cw), vget_low_s16(c));
+                sum[2 * k + 1] = vmlal_high_s16(sum[2 * k + 1], cw, c);
+            }
+        }
+        sum.iter().map(|&s| vaddlvq_s32(s)).sum()
+    }
+}
+
 /// dst = src + Σ adds − Σ subs, element-wise with i16 wraparound.
 #[inline(always)]
 fn update_body<const A: usize, const S: usize>(
@@ -104,8 +127,7 @@ pub fn update<const A: usize, const S: usize>(
     update_body(dst, src, adds, subs)
 }
 
-// AVX2 kernels exist only on x86-64; elsewhere the scalar path is all there is to test.
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests {
     use super::*;
     use crate::board::zobrist::SplitMix64;
@@ -118,6 +140,22 @@ mod tests {
         acc
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn neon_kernel_matches_scalar() {
+        let mut rng = SplitMix64::new(11);
+        for _ in 0..50 {
+            let (acc, w) = (random_acc(&mut rng, 600), random_acc(&mut rng, 128));
+            assert_eq!(screlu_dot_scalar(&acc, &w), screlu_dot_neon(&acc, &w));
+        }
+        // The largest sums possible, both signs.
+        for w in [128, -128] {
+            let (acc, w) = (Accumulator { vals: [i16::MAX; HIDDEN] }, Accumulator { vals: [w; HIDDEN] });
+            assert_eq!(screlu_dot_scalar(&acc, &w), screlu_dot_neon(&acc, &w));
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn avx2_kernels_match_scalar() {
         if !has_avx2() {

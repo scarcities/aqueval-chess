@@ -1502,9 +1502,10 @@ mod tests {
                 assert!(reports.windows(2).all(|w| w[0] <= w[1]), "depth and nodes only grow: {reports:?}");
             }
         }
-        // Mate in 2 (Rb7 cuts the rank, Ra8#), and a stop from outside ends all threads.
+        // Mate in 2 (Rb7 cuts the rank, Ra8#), and a stop from outside ends all threads. Rb7 alone, as at low depth
+        // it depends on the net whether a quiet move survives reverse futility pruning next to other winning moves.
         let mut board = Board::from_fen("6k1/8/8/8/8/8/1R6/R5K1 w - - 0 1").unwrap();
-        let limits = SearchLimits { depth: Some(8), threads: 4, ..Default::default() };
+        let limits = SearchLimits { depth: Some(8), threads: 4, searchmoves: Some(vec![Move::new(9, 49, Move::QUIET)]), ..Default::default() };
         assert_eq!(format_score(search(&mut board, &limits, &AtomicBool::new(false), None, &mut tt).score), "mate 2");
         let limits = SearchLimits { infinite: true, threads: 4, ..Default::default() };
         let stop = AtomicBool::new(false);

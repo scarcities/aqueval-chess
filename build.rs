@@ -6,7 +6,7 @@
 use std::{env, fs, path::PathBuf};
 
 /// Net embedded by default; CHANGELOG.md records which net each build uses.
-const DEFAULT_NET: &str = "nets/aqueval-gen3aux512-f28729f0.nnue";
+const DEFAULT_NET: &str = "nets/aqueval-gen4a-8cbde0f4.nnue";
 
 fn main() {
     println!("cargo:rerun-if-env-changed=EVALFILE");

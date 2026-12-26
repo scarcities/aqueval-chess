@@ -54,7 +54,9 @@ impl TtEntry {
     }
 }
 
-const BUCKET: usize = 2;
+const BUCKET: usize = 4;
+/// An entry loses this many plies of depth per search since it was written, when a slot is needed.
+const AGE_PLIES: i32 = 8;
 
 /// One entry, shared by all search threads without locks. The first word is key ^ data: if two
 /// threads write at once and the words do not belong together, no key matches the slot any more.
@@ -72,9 +74,9 @@ impl Slot {
     }
 }
 
-/// Two entries per 32-byte bucket: slot 0 keeps the deeper entry, slot 1 is always replaced.
+/// One cache line. A new position takes the slot with the least depth, older searches counting less.
 #[derive(Default)]
-#[repr(C, align(32))]
+#[repr(C, align(64))]
 struct Bucket([Slot; BUCKET]);
 
 /// Bucketed transposition table, allocated once per `Hash` setting (never in the search).
@@ -132,12 +134,13 @@ impl TranspositionTable {
     pub fn store(&self, key: u64, mv: Move, score: i32, depth: i32, bound: Bound, ply: usize, eval: Option<i32>) {
         let age = self.age;
         let b = &self.buckets[self.index(key)].0;
-        let slots = [b[0].load(), b[1].load()];
-        let first = TtEntry::unpack(slots[0].1);
-        // Same key; else slot 0 if the new entry is at least as deep or slot 0 is from an older
-        // search; else slot 1 (qsearch entries mostly land there).
+        let slots: [_; BUCKET] = std::array::from_fn(|i| b[i].load());
         let hit = slots.iter().position(|&(k, data)| k == key && data != 0);
-        let slot = hit.unwrap_or(if first.age != age || depth >= first.depth as i32 { 0 } else { 1 });
+        let worth = |data: u64| {
+            let e = TtEntry::unpack(data);
+            if data == 0 { i32::MIN } else { e.depth as i32 - AGE_PLIES * age.wrapping_sub(e.age) as i32 }
+        };
+        let slot = hit.unwrap_or_else(|| (0..BUCKET).min_by_key(|&i| worth(slots[i].1)).unwrap());
         let old = TtEntry::unpack(slots[slot].1);
         let same = hit.is_some();
         // Keep a deeper entry of the same position and search unless the new one is exact (from
@@ -230,30 +233,34 @@ mod tests {
         // Two threads writing the same slot at once can leave the words of different entries.
         let tt = TranspositionTable::new(1);
         tt.store(1, Move(7), 50, 9, Bound::Exact, 0, None);
-        let check = tt.buckets[0].0[0].check.load(Relaxed);
         tt.store(2, Move(8), 60, 10, Bound::Exact, 0, None);
-        tt.buckets[0].0[0].check.store(check, Relaxed);
-        assert!(tt.probe(1, 0).is_none() && tt.probe(2, 0).is_none());
+        let b = &tt.buckets[0].0;
+        b[0].data.store(b[1].data.load(Relaxed), Relaxed);
+        assert!(tt.probe(1, 0).is_none() && tt.probe(2, 0).is_some());
     }
 
     #[test]
     fn test_bucket_keeps_deep_entries() {
-        assert_eq!(std::mem::size_of::<Bucket>(), 32);
+        assert_eq!(std::mem::size_of::<Bucket>(), 64);
         let mut tt = TranspositionTable::new(1);
         // Small keys all map to bucket 0 (index is the high half of key * len).
         let key = |k: u64| k + 1;
-        tt.store(key(0), Move::NULL, 0, 20, Bound::Exact, 0, None);
-        // Shallow entries of other positions (qsearch) rotate through slot 1 only.
-        for k in 1..10 {
+        for k in 0..3 {
+            tt.store(key(k), Move::NULL, 0, 20 + k as i32, Bound::Exact, 0, None);
+        }
+        // Shallow entries of other positions (qsearch) take turns in the last slot.
+        for k in 3..10 {
             tt.store(key(k), Move::NULL, 0, 0, Bound::Upper, 0, None);
         }
-        assert_eq!(tt.probe(key(0), 0).map(|e| e.depth), Some(20));
-        assert_eq!(tt.probe(key(9), 0).map(|e| e.depth), Some(0));
-        assert!(tt.probe(key(8), 0).is_none());
-        // A new search lets slot 0 be replaced.
-        tt.new_search();
-        tt.store(key(10), Move::NULL, 0, 1, Bound::Exact, 0, None);
-        assert!(tt.probe(key(0), 0).is_none());
+        for (k, depth) in [(0, Some(20)), (1, Some(21)), (2, Some(22)), (8, None), (9, Some(0))] {
+            assert_eq!(tt.probe(key(k), 0).map(|e| e.depth), depth);
+        }
+        // Three searches later the deep entries are worth less than new shallow ones.
+        (0..3).for_each(|_| tt.new_search());
+        for k in 10..14 {
+            tt.store(key(k), Move::NULL, 0, 1, Bound::Exact, 0, None);
+        }
+        assert!((0..10).all(|k| tt.probe(key(k), 0).is_none()));
     }
 
     #[test]

@@ -6,10 +6,16 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Transposition table: four entries per cache line (bench 289389 → 286012; handcrafted build 580022 → 549312)
+- A bucket holds four entries (64 bytes) instead of two. A new position takes the slot with the least depth, where every search since an entry was written counts as eight plies less. Before, slot 0 kept the deeper entry of the current search only and slot 1 was always replaced.
+- It matters when the table is full: at CCRL 40/15 with 4 threads and 256 MB about five nodes per entry are searched on each move, in our usual tests a quarter of a node.
+- SPRT 8+0.08 [0, 10] with 1 MB hash (about four nodes per entry) vs main 25482cb: +13.3 ± 8.7 Elo (nElo +23.5 ± 15.4), H1 after 1,964 games (2026-12-26). No time losses. Before that, at a fixed 200,000 nodes per move and 1 MB: +19.8 ± 11.6 over 1,262 games.
+- With a nearly empty table (16 MB) no gain: SPRT [−8, 0] stopped undecided after 2,680 games at −2.7 ± 7.8 Elo. Speed unchanged.
+
 ### gen-4a net, more data (bench 293631 → 289389; handcrafted build unchanged, 580022)
 - New default net `nets/aqueval-gen4a-8cbde0f4.nnue`: same architecture and settings as gen-3aux512, trained on 313.4 M instead of 221.7 M positions. The 91.7 M new ones are the first part of the gen-4 self-play data. Validation loss on the same games 0.008027 → 0.007954.
 - SPRT 8+0.08 [0, 10], net against net with the search of main 764a930: +18.4 ± 11.0 Elo (nElo +30.4 ± 18.1), H1 after 1,420 games (2026-12-26). No time losses.
-- Again with today's search and the new transposition table (next entry), both together vs main 25482cb, 8+0.08, 16 MB, [0, 10]: +17.5 ± 10.3 Elo (nElo +31.4 ± 18.4), H1 after 1,372 games (2026-12-26). No time losses. Not yet confirmed at 20+0.2.
+- Again with today's search, together with the four-entry transposition table, vs main 25482cb, 8+0.08, 16 MB, [0, 10]: +17.5 ± 10.3 Elo (nElo +31.4 ± 18.4), H1 after 1,372 games (2026-12-26). No time losses. Not yet confirmed at 20+0.2.
 
 ### Search: losing captures, time by nodes, two corrections, history by threats (bench 354743 → 293631; handcrafted build 626911 → 580022)
 - Captures that lose material (they come last) are searched one ply less at first, from depth 3 and the fourth move on, unless a check is involved.

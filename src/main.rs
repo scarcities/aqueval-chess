@@ -68,10 +68,6 @@ fn run_datagen(args: &[String]) {
                 println!("book: {} positions", cfg.book.len());
             }
             "--evalfile" => {
-                if !cfg!(feature = "nnue") {
-                    eprintln!("Error: --evalfile needs a build with --features nnue");
-                    process::exit(1);
-                }
                 if let Err(e) = aqueval::nnue::load_eval_file(value) {
                     eprintln!("Error: {e}");
                     process::exit(1);
@@ -84,8 +80,6 @@ fn run_datagen(args: &[String]) {
             }
         }
     }
-    let eval = if aqueval::nnue::active().is_some() && cfg!(feature = "nnue") { "NNUE" } else { "HCE" };
-    println!("datagen eval: {eval}");
     if let Err(e) = aqueval::datagen::run(&cfg) {
         eprintln!("Error: datagen failed: {e}");
         process::exit(1);

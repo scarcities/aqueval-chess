@@ -14,10 +14,6 @@ name = "aqueval"
 path = "src/main.rs"
 
 [features]
-# NNUE evaluation in the search, on by default with the net in `nets/` (see build.rs).
-# Other net: `EVALFILE=<path> cargo build --release`. Handcrafted eval only: `--no-default-features`.
-default = ["nnue"]
-nnue = []
 # Search constants as UCI options for SPSA tuning (src/search/params.rs); never in a release.
 tune = []
 

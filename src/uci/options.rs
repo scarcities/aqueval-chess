@@ -61,7 +61,6 @@ impl UciOptions {
                     self.contempt = val.clamp(-100, 100);
                 }
             }
-            #[cfg(feature = "nnue")]
             "evalfile" => {
                 let path = value.unwrap_or("").trim();
                 self.eval_file_error = crate::nnue::load_eval_file(path).err();
@@ -69,10 +68,6 @@ impl UciOptions {
                     None => format!("NNUE net loaded: {}", if path.is_empty() { "<embedded>" } else { path }),
                     Some(e) => format!("ERROR: NNUE net not loaded: {e}"),
                 });
-            }
-            #[cfg(feature = "nnue")]
-            "usennue" => {
-                crate::nnue::set_enabled(value.is_some_and(|v| v.trim().eq_ignore_ascii_case("true")));
             }
             #[cfg(feature = "tune")]
             other if value.and_then(|v| v.trim().parse::<i32>().ok()).is_some_and(|v| crate::search::params::set(other, v)) => {}
@@ -91,11 +86,7 @@ impl UciOptions {
         writeln!(writer, "option name Contempt type spin default 0 min -100 max 100")?;
         // The GUI sends `go ponder` only when this is on; the engine needs no setting of its own.
         writeln!(writer, "option name Ponder type check default false")?;
-        #[cfg(feature = "nnue")]
-        {
-            writeln!(writer, "option name EvalFile type string default <embedded>")?;
-            writeln!(writer, "option name UseNNUE type check default true")?;
-        }
+        writeln!(writer, "option name EvalFile type string default <embedded>")?;
         #[cfg(feature = "tune")]
         for (name, def, min, max) in crate::search::params::LIST {
             writeln!(writer, "option name {name} type spin default {def} min {min} max {max}")?;

@@ -1,6 +1,5 @@
 //! Copies the net named by `EVALFILE` (default: the current net in `nets/`) into OUT_DIR so
-//! `nnue` builds can embed it. Without the `nnue` feature, or with `EVALFILE=""`, an empty
-//! file is written (no net). The hidden width is read off the net's size and written to
+//! the engine can embed it. The hidden width is read off the net's size and written to
 //! `nnue_hidden.rs`, so a net of any supported width builds without code changes.
 
 use std::{env, fs, path::PathBuf};
@@ -11,19 +10,11 @@ const DEFAULT_NET: &str = "nets/aqueval-gen4a-8cbde0f4.nnue";
 fn main() {
     println!("cargo:rerun-if-env-changed=EVALFILE");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("embedded.nnue");
-    let net = match env::var("EVALFILE") {
-        Ok(p) => Some(p).filter(|p| !p.is_empty()),
-        Err(_) => Some(format!("{}/{DEFAULT_NET}", env::var("CARGO_MANIFEST_DIR").unwrap())),
-    };
-    match net {
-        Some(path) if env::var_os("CARGO_FEATURE_NNUE").is_some() => {
-            println!("cargo:rerun-if-changed={path}");
-            fs::copy(&path, &out).unwrap_or_else(|e| panic!("EVALFILE {path}: {e}"));
-        }
-        _ => fs::write(&out, []).unwrap(),
-    }
-    let len = fs::metadata(&out).unwrap().len() as usize;
-    let hidden = if len == 0 { 256 } else { hidden_of(len).unwrap_or_else(|| panic!("net of {len} bytes matches no hidden width")) };
+    let net = env::var("EVALFILE").ok().filter(|p| !p.is_empty());
+    let path = net.unwrap_or_else(|| format!("{}/{DEFAULT_NET}", env::var("CARGO_MANIFEST_DIR").unwrap()));
+    println!("cargo:rerun-if-changed={path}");
+    let len = fs::copy(&path, &out).unwrap_or_else(|e| panic!("EVALFILE {path}: {e}")) as usize;
+    let hidden = hidden_of(len).unwrap_or_else(|| panic!("net of {len} bytes matches no hidden width"));
     fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("nnue_hidden.rs"), hidden.to_string()).unwrap();
 }
 

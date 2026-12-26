@@ -212,12 +212,6 @@ pub fn between(sq1: u8, sq2: u8) -> Bitboard {
 }
 
 #[inline(always)]
-pub fn between_inclusive(sq1: u8, sq2: u8) -> Bitboard {
-    debug_assert!(sq1 < 64 && sq2 < 64);
-    BETWEEN[sq1 as usize][sq2 as usize] | Bitboard::from_sq(sq1) | Bitboard::from_sq(sq2)
-}
-
-#[inline(always)]
 pub fn line(sq1: u8, sq2: u8) -> Bitboard {
     debug_assert!(sq1 < 64 && sq2 < 64);
     LINE[sq1 as usize][sq2 as usize]
@@ -333,76 +327,4 @@ pub fn compute_bishop_attacks_classical(sq: u8, occ: Bitboard) -> Bitboard {
     }
 
     Bitboard(attacks)
-}
-
-pub fn rook_mask(sq: u8) -> Bitboard {
-    let mut mask = 0u64;
-    let rank = (sq >> 3) as i32;
-    let file = (sq & 7) as i32;
-
-    let mut r = rank + 1;
-    while r < 7 {
-        mask |= 1u64 << ((r << 3) | file);
-        r += 1;
-    }
-
-    let mut r = rank - 1;
-    while r > 0 {
-        mask |= 1u64 << ((r << 3) | file);
-        r -= 1;
-    }
-
-    let mut f = file + 1;
-    while f < 7 {
-        mask |= 1u64 << ((rank << 3) | f);
-        f += 1;
-    }
-
-    let mut f = file - 1;
-    while f > 0 {
-        mask |= 1u64 << ((rank << 3) | f);
-        f -= 1;
-    }
-
-    Bitboard(mask)
-}
-
-pub fn bishop_mask(sq: u8) -> Bitboard {
-    let mut mask = 0u64;
-    let rank = (sq >> 3) as i32;
-    let file = (sq & 7) as i32;
-
-    let mut r = rank + 1;
-    let mut f = file + 1;
-    while r < 7 && f < 7 {
-        mask |= 1u64 << ((r << 3) | f);
-        r += 1;
-        f += 1;
-    }
-
-    let mut r = rank + 1;
-    let mut f = file - 1;
-    while r < 7 && f > 0 {
-        mask |= 1u64 << ((r << 3) | f);
-        r += 1;
-        f -= 1;
-    }
-
-    let mut r = rank - 1;
-    let mut f = file + 1;
-    while r > 0 && f < 7 {
-        mask |= 1u64 << ((r << 3) | f);
-        r -= 1;
-        f += 1;
-    }
-
-    let mut r = rank - 1;
-    let mut f = file - 1;
-    while r > 0 && f > 0 {
-        mask |= 1u64 << ((r << 3) | f);
-        r -= 1;
-        f -= 1;
-    }
-
-    Bitboard(mask)
 }

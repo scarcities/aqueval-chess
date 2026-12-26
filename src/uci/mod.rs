@@ -15,7 +15,8 @@ use crate::uci::options::UciOptions;
 struct ActiveSearch {
     stop_flag: Arc<AtomicBool>,
     is_pondering: Arc<AtomicBool>,
-    _is_infinite: bool,
+    /// Ends without `stop`: depth, nodes or a clock set, not infinite or ponder.
+    bounded: bool,
     best_move_emitted: Arc<AtomicBool>,
     last_result: Arc<Mutex<Option<SearchResult>>>,
     /// Set for `go ponder`; `ponderhit` starts its clock.
@@ -274,16 +275,12 @@ fn handle_setoption(options: &mut UciOptions, tokens: &[&str]) -> Option<String>
     options.set_option(&name, value.as_deref())
 }
 
-/// `eval`: static evaluation of the current position (side to move's view), for debugging.
+/// `eval`: static evaluation of the current position (side to move's view), for debugging. The
+/// search uses the second number, damped with few pieces on the board, plus its correction history.
 fn eval_report(board: &Board) -> String {
-    #[allow(unused_mut)]
-    let mut out = format!("info string HCE eval: {} cp", crate::search::evaluate::evaluate(board));
-    #[cfg(feature = "nnue")]
-    match crate::nnue::active() {
-        Some(net) => out += &format!("\ninfo string NNUE eval: {} cp", net.evaluate_from_scratch(board)),
-        None => out += "\ninfo string NNUE eval: no net loaded (or UseNNUE is off)",
-    }
-    out
+    let net = crate::nnue::active().evaluate_from_scratch(board);
+    let search = crate::search::evaluator::Evaluator::new(board).evaluate(board);
+    format!("info string NNUE eval: {net} cp\ninfo string search eval: {search} cp")
 }
 
 /// Runs the UCI protocol loop with the given reader and writer.
@@ -385,7 +382,7 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
                 let message = handle_setoption(&mut options, args);
                 // Stored scores (and the correction history) depend on the eval and contempt.
                 let changes_scores = args.iter().any(|t| {
-                    ["contempt", "evalfile", "usennue"].iter().any(|o| t.eq_ignore_ascii_case(o))
+                    ["contempt", "evalfile"].iter().any(|o| t.eq_ignore_ascii_case(o))
                 });
                 if options.hash_mb != old_hash {
                     *tt.lock().unwrap() = TranspositionTable::new(options.hash_mb);
@@ -433,6 +430,8 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
                     let is_pondering = Arc::new(AtomicBool::new(parsed_go.limits.ponder.is_some()));
                     let ponder = parsed_go.limits.ponder.clone();
                     let is_infinite = parsed_go.limits.infinite;
+                    let l = &parsed_go.limits;
+                    let bounded = !is_infinite && ponder.is_none() && (l.depth.is_some() || l.nodes.is_some() || l.time_limits.hard_limit.is_some());
                     let best_move_emitted = Arc::new(AtomicBool::new(false));
                     let last_result = Arc::new(Mutex::new(None));
 
@@ -486,7 +485,7 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
                     active_search = Some(ActiveSearch {
                         stop_flag,
                         is_pondering,
-                        _is_infinite: is_infinite,
+                        bounded,
                         best_move_emitted,
                         last_result,
                         ponder,
@@ -524,6 +523,12 @@ pub fn run_uci<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer: Arc
             }
             _ => {}
         }
+    }
+
+    // Input ended without `quit` (a script's pipe): a search that ends by itself gives its answer.
+    match active_search {
+        Some(ActiveSearch { bounded: true, thread_handle: Some(h), .. }) => drop(h.join()),
+        other => stop_search(other, &writer),
     }
 }
 

@@ -1,13 +1,13 @@
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: all build release pgo release-hce test test-hce test-scalar bench perft clippy clean viz
+.PHONY: all build release pgo test test-scalar bench perft clippy clean viz
 
 all: release
 
 build:
 	cargo build
 
-# Default build: NNUE with the net in nets/ (see build.rs); another net with EVALFILE=<path>.
+# Embeds the net in nets/ (see build.rs); another net with EVALFILE=<path>.
 # EXE=<path> also copies the binary there (OpenBench builds with `make -j EXE=... EVALFILE=...`).
 release:
 	cargo build --release
@@ -19,15 +19,8 @@ endif
 pgo:
 	./scripts/pgo.sh
 
-# Handcrafted eval only (no net).
-release-hce:
-	cargo build --release --no-default-features
-
 test:
 	cargo test --release
-
-test-hce:
-	cargo test --release --no-default-features
 
 # NNUE with the scalar kernels, as on CPUs without AVX2.
 test-scalar:
@@ -41,7 +34,6 @@ perft: release
 
 clippy:
 	cargo clippy --all-targets -- -D warnings
-	cargo clippy --all-targets --no-default-features -- -D warnings
 
 viz:
 	xdg-open tools/netviz/netviz.html

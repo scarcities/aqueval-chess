@@ -6,14 +6,12 @@ Status: `todo`, `in progress`, `review`. Finished tasks are removed; CHANGELOG.m
 
 | ID | Task | Status |
 |---|---|---|
-| P2-01 | Only set the EP square/hash key when an enemy pawn can actually capture | todo |
 | P2-02 | `unmake_move` pops its `UndoState` from history instead of taking it as a parameter | todo |
 
 ## Phase 3 — NNUE (see docs/NNUE.md)
 
 | ID | Task | Status |
 |---|---|---|
-| P3-08 | Remove the handcrafted eval (`--no-default-features` build, `UseNNUE` option, HCE code and tests) once the second net (gen-1) passes its SPRT against gen-0; keeping two evals costs maintenance on every search change | todo |
 | P3-07 | Retune eval-scale-dependent search margins for NNUE | todo |
 
 ### P2-02 details

@@ -60,8 +60,7 @@ You can also connect `target/release/aqueval` to a UCI-compatible chess GUI.
 | Threads | 1 | Search threads, 1 to 256 (Lazy SMP) |
 | Move Overhead | 30 | Milliseconds held back per move for GUI and network lag |
 | Contempt | 0 | Centipawns a draw costs aqueval (−100 to 100); negative values make it prefer draws, e.g. against stronger opponents |
-| EvalFile | `<embedded>` | Path to another `.nnue` network (NNUE builds) |
-| UseNNUE | true | `false` switches to the handcrafted evaluation (NNUE builds) |
+| EvalFile | `<embedded>` | Path to another `.nnue` network of the same width |
 
 ## Commands
 
@@ -78,35 +77,28 @@ The node count printed by `bench` is the bench signature: it is the same on ever
 
 - **Move generation:** bitboards, magic sliding-piece attacks, pins, checks, castling, promotions, and en passant.
 - **Search:** principal variation search with iterative deepening, aspiration windows, a transposition table and quiescence search with SEE. Pruning and reductions: null move, reverse futility, futility, late move and SEE pruning, late move reductions. Check and singular extensions with multicut. Move ordering by killers, counter moves, butterfly and continuation history; pawn correction history for the static eval.
-- **Evaluation:** embedded NNUE network by default; handcrafted evaluation remains available.
+- **Evaluation:** embedded NNUE network, trained on self-play only.
 - **UCI:** supports standard engine communication, position setup, search commands, and runtime options.
 - **Validation:** Rust regression tests, perft suites, and an independent UCI test harness. Every search and evaluation feature after the first working search was tested by SPRT with fastchess before merging; failed tests are logged too.
 
 ## NNUE
 
-The default release build embeds the network from `nets/`. To build with another network, set `EVALFILE` at build time:
+The build embeds the network from `nets/`. To build with another network, set `EVALFILE` at build time:
 
 ```bash
 EVALFILE=/path/to/network.nnue cargo build --release
 ```
 
-To build with handcrafted evaluation only:
-
-```bash
-cargo build --release --no-default-features
-```
-
-On CPUs without AVX2, NNUE uses scalar inference. Set `AQUEVAL_NO_AVX2=1` to force that path when testing. UCI exposes `EvalFile` and `UseNNUE` in NNUE-enabled builds.
+On CPUs without AVX2, NNUE uses scalar inference. Set `AQUEVAL_NO_AVX2=1` to force that path when testing.
 
 ### Training data
 
-The bundled network, a (768 → 512)x2 → 1 SCReLU net, was trained on 313.4 million positions from aqueval chess's own self-play, scored by aqueval chess's own search with its previous nets (gen-2 to gen-3aux512), with aqueval chess's own trainer (`scripts/nnue/train.py`). The self-play games start from opening positions taken from human Lichess games, followed by random moves. No Stockfish, Leela or other external evaluations, networks or tablebases were used. Details are in [docs/NNUE.md](docs/NNUE.md).
+The bundled network, a (768 → 512)x2 → 1 SCReLU net, was trained on 313.4 million positions from aqueval chess's own self-play, scored by aqueval chess's own search with its previous nets (gen-2 to gen-3aux512), with aqueval chess's own trainer. That is an extended version of `scripts/nnue/train.py` with two more outputs that exist only during training; the extension is not in this repository yet. The self-play games start from opening positions taken from human Lichess games, followed by random moves. No Stockfish, Leela or other external evaluations, networks or tablebases were used. Details are in [docs/NNUE.md](docs/NNUE.md).
 
 ## Testing
 
 ```bash
 cargo test --release
-cargo test --release --no-default-features
 AQUEVAL_NO_AVX2=1 cargo test --release
 cargo clippy --all-targets -- -D warnings
 python3 harness/perft.py --engine target/release/aqueval

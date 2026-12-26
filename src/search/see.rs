@@ -2,8 +2,14 @@ use crate::board::Board;
 use crate::movegen::attacks::{get_king_attacks, get_knight_attacks, get_pawn_attacks};
 use crate::movegen::magics::{get_bishop_attacks, get_rook_attacks};
 use crate::movegen::types::Move;
-use crate::search::evaluate::piece_value;
 use crate::types::{Bitboard, Color, PieceType};
+
+/// Material value of a piece type in centipawns, for exchanges and move ordering.
+#[inline(always)]
+pub fn piece_value(pt: PieceType) -> i32 {
+    const VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0];
+    VALUES[pt.index()]
+}
 
 /// All pieces of both colours attacking `sq` with occupancy `occ`.
 fn attackers_to(board: &Board, sq: u8, occ: Bitboard) -> Bitboard {

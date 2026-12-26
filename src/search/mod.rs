@@ -1,4 +1,3 @@
-pub mod evaluate;
 pub mod evaluator;
 mod lmr;
 pub mod time;
@@ -15,11 +14,10 @@ use std::time::{Duration, Instant};
 use crate::board::Board;
 use crate::movegen::types::{Move, MoveList};
 use crate::perft::calculate_nps;
-use crate::search::evaluate::piece_value;
 use crate::search::evaluator::Evaluator;
 use crate::types::{Color, PieceType};
 use crate::search::time::TimeLimits;
-use crate::search::see::see_ge;
+use crate::search::see::{piece_value, see_ge};
 use crate::search::tt::{Bound, TranspositionTable, TtEntry};
 
 /// Soft limit in percent by how many iterations in a row kept the same best move (from depth 6):
@@ -1391,26 +1389,6 @@ fn tt_reply(board: &mut Board, best: Move, tt: &TranspositionTable) -> Move {
     let legal = reply != Move::NULL && moves.as_slice().contains(&reply);
     board.unmake_move(best, &undo);
     if legal { reply } else { Move::NULL }
-}
-
-/// Spawns an asynchronous search worker thread with `Arc<AtomicBool>` stop signal.
-pub fn spawn_search_worker<F>(
-    mut board: Board,
-    limits: SearchLimits,
-    stop_flag: Arc<AtomicBool>,
-    on_info: F,
-    on_complete: Box<dyn FnOnce(SearchResult) + Send + 'static>,
-) -> std::thread::JoinHandle<()>
-where
-    F: Fn(SearchInfo) + Send + Sync + 'static,
-{
-    std::thread::spawn(move || {
-        let info_cb = |info: &SearchInfo| {
-            on_info(info.clone());
-        };
-        let result = search_sync(&mut board, &limits, &stop_flag, Some(&info_cb));
-        on_complete(result);
-    })
 }
 
 #[cfg(test)]

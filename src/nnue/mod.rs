@@ -1,22 +1,18 @@
 //! NNUE evaluation: a (768 → HIDDEN)x2 → 1 perspective network with SCReLU, run on
 //! quantised integers. See docs/NNUE.md for the architecture and the net file layout.
-//!
-//! This module is always compiled and tested; the search only uses it when the crate is
-//! built with the `nnue` feature (see `search::evaluator`).
 
 pub(crate) mod simd;
 mod state;
 
 pub use state::NnueState;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use crate::types::{Color, Piece};
 
 /// Input features: 2 colours (own / enemy) × 6 piece types × 64 squares.
 pub const INPUTS: usize = 768;
-/// Hidden neurons per perspective, taken from the embedded net's size by build.rs (256 without a net).
+/// Hidden neurons per perspective, taken from the embedded net's size by build.rs.
 pub const HIDDEN: usize = include!(concat!(env!("OUT_DIR"), "/nnue_hidden.rs"));
 /// Quantisation of the feature transformer (weights and bias) and of the clipped activation.
 pub const QA: i32 = 255;
@@ -72,7 +68,8 @@ pub fn feature_index(perspective: Color, piece: Piece, sq: u8) -> usize {
 }
 
 impl Network {
-    /// Parses a net file. Accepts the exact size or bullet's 64-byte padded size.
+    /// Parses a net file. Accepts the exact size or bullet's 64-byte padded size. The padding must
+    /// be zero: nets of another shape but the same size (mirrored inputs) end in a non-zero byte.
     pub fn from_bytes(bytes: &[u8]) -> Result<Box<Network>, String> {
         if bytes.len() != NET_BYTES && bytes.len() != NET_BYTES_PADDED {
             return Err(format!(
@@ -82,6 +79,9 @@ impl Network {
                 NET_BYTES_PADDED,
                 HIDDEN
             ));
+        }
+        if bytes[NET_BYTES..].iter().any(|&b| b != 0) {
+            return Err("not a plain net: the bytes after the last weight are not zero".into());
         }
         // SAFETY: Network is integers and bools only; all-zero is a valid value (false).
         let mut net: Box<Network> = unsafe { Box::new_zeroed().assume_init() };
@@ -180,54 +180,24 @@ impl Network {
 
 // ---- active net, shared by every search ----
 
-static ACTIVE: RwLock<Option<Arc<Network>>> = RwLock::new(None);
-static ENABLED: AtomicBool = AtomicBool::new(true);
-static EMBEDDED_LOADED: std::sync::Once = std::sync::Once::new();
-
-/// Net compiled into the binary (`EVALFILE=<path>` at build time with the `nnue` feature);
-/// empty when none was given.
-#[cfg(feature = "nnue")]
+/// Net compiled into the binary (see build.rs).
 static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded.nnue"));
-#[cfg(not(feature = "nnue"))]
-static EMBEDDED: &[u8] = &[];
+static ACTIVE: LazyLock<RwLock<Arc<Network>>> = LazyLock::new(|| RwLock::new(embedded()));
 
-pub fn has_embedded_net() -> bool {
-    !EMBEDDED.is_empty()
+fn embedded() -> Arc<Network> {
+    Arc::from(Network::from_bytes(EMBEDDED).expect("embedded net"))
 }
 
-/// The net the search should use: None when NNUE is switched off or no net is loaded.
-pub fn active() -> Option<Arc<Network>> {
-    EMBEDDED_LOADED.call_once(|| {
-        if has_embedded_net() {
-            match Network::from_bytes(EMBEDDED) {
-                Ok(net) => *ACTIVE.write().unwrap() = Some(Arc::from(net)),
-                Err(e) => eprintln!("embedded net rejected: {e}"),
-            }
-        }
-    });
-    if !ENABLED.load(Ordering::Relaxed) {
-        return None;
-    }
+/// The net the search uses.
+pub fn active() -> Arc<Network> {
     ACTIVE.read().unwrap().clone()
 }
 
 /// Loads `path` as the active net (`<embedded>` or an empty path selects the embedded net).
 pub fn load_eval_file(path: &str) -> Result<(), String> {
-    active(); // make sure the embedded net cannot overwrite this one later
-    let net = if path.is_empty() || path == "<embedded>" {
-        if !has_embedded_net() {
-            return Err("no net is embedded in this binary".into());
-        }
-        Network::from_bytes(EMBEDDED)?
-    } else {
-        Network::from_file(path)?
-    };
-    *ACTIVE.write().unwrap() = Some(Arc::from(net));
+    let net = if path.is_empty() || path == "<embedded>" { embedded() } else { Arc::from(Network::from_file(path)?) };
+    *ACTIVE.write().unwrap() = net;
     Ok(())
-}
-
-pub fn set_enabled(on: bool) {
-    ENABLED.store(on, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -298,6 +268,8 @@ pub(crate) mod tests {
         padded.resize(NET_BYTES_PADDED, 0);
         assert_eq!(Network::from_bytes(&padded).unwrap().to_bytes(), bytes);
         assert!(Network::from_bytes(&bytes[..bytes.len() - 2]).is_err());
+        *padded.last_mut().unwrap() = 1;
+        assert!(Network::from_bytes(&padded).is_err(), "marked as another shape");
     }
 
     #[test]

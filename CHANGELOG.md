@@ -6,6 +6,14 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Handcrafted evaluation removed, clean-up (bench unchanged, 286012)
+- The handcrafted eval, the build without a net (`--no-default-features`) and the option `UseNNUE` are gone. Every search change used to need two bench numbers and two test runs; the net has been the default since 2026-10-26.
+- Unused functions and the nets before gen-4a are deleted from the tree; the git history keeps them.
+- `EvalFile` rejects a file whose padding is not zero. Before, any file of the right size was played with.
+- `eval` also prints the value the search uses, which is damped with few pieces on the board.
+- When the input ends without `quit` (commands piped in by a script), a search with a limit still prints its `bestmove`.
+- Published binaries: the build stops if the binary's bench number differs from the tested one, and the Windows exe no longer needs `VCRUNTIME140.dll`. CI also tests on ARM and the tuning build.
+
 ### Speed: skipped quiet moves are not scored, lookups once per node (bench unchanged)
 - When late move or futility pruning already applies before the quiet moves are generated, those that do not give check are left out before they are scored, not after.
 - `Board::check_info` works out once per node from which squares each piece type checks and which pieces uncover a check; `gives_check` then only looks the move up.

@@ -249,11 +249,6 @@ impl Bitboard {
     }
 
     #[inline(always)]
-    pub fn toggle(&mut self, sq: u8) {
-        self.0 ^= 1u64 << sq;
-    }
-
-    #[inline(always)]
     pub fn count(self) -> u32 {
         self.0.count_ones()
     }
@@ -275,26 +270,6 @@ impl Bitboard {
         let sq = self.0.trailing_zeros() as u8;
         self.0 &= self.0.wrapping_sub(1);
         sq
-    }
-
-    #[inline(always)]
-    pub fn shift_north(self) -> Bitboard {
-        Bitboard(self.0 << 8)
-    }
-
-    #[inline(always)]
-    pub fn shift_south(self) -> Bitboard {
-        Bitboard(self.0 >> 8)
-    }
-
-    #[inline(always)]
-    pub fn shift_east(self) -> Bitboard {
-        Bitboard((self.0 & !Self::FILE_H.0) << 1)
-    }
-
-    #[inline(always)]
-    pub fn shift_west(self) -> Bitboard {
-        Bitboard((self.0 & !Self::FILE_A.0) >> 1)
     }
 
     #[inline(always)]

@@ -1,12 +1,8 @@
 use std::process::Command;
 use aqueval::bench::run_bench_with_writer;
 
-/// Bench signature of the default build (NNUE with the net in `nets/`) and of the
-/// handcrafted-eval build (`--no-default-features`).
-#[cfg(feature = "nnue")]
+/// Bench signature with the net in `nets/`; scripts/pgo.sh reads it here.
 const SIGNATURE: u64 = 286012;
-#[cfg(not(feature = "nnue"))]
-const SIGNATURE: u64 = 549312;
 
 #[test]
 fn test_bench_deterministic_signature_consecutive_runs() {

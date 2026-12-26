@@ -358,7 +358,6 @@ fn test_subprocess_command_during_search_still_gets_one_bestmove() {
 }
 
 /// Feeds `input` to the binary; returns its output and exit code.
-#[cfg(feature = "nnue")]
 fn run_binary(input: &str) -> (String, Option<i32>) {
     let mut session = UciSession::start();
     session.send(input);
@@ -367,7 +366,6 @@ fn run_binary(input: &str) -> (String, Option<i32>) {
     (out, session.child.wait().unwrap().code())
 }
 
-#[cfg(feature = "nnue")]
 #[test]
 fn test_subprocess_unloadable_evalfile_never_searches() {
     for cmd in ["go depth 1", "bench 1", "eval"] {
@@ -378,7 +376,6 @@ fn test_subprocess_unloadable_evalfile_never_searches() {
     }
 }
 
-#[cfg(feature = "nnue")]
 #[test]
 fn test_subprocess_valid_evalfile_clears_the_error() {
     let mut session = UciSession::start();
@@ -386,6 +383,29 @@ fn test_subprocess_valid_evalfile_clears_the_error() {
     while !session.read_line().starts_with("bestmove") {}
     session.send("quit");
     assert!(session.child.wait().unwrap().success());
+}
+
+/// A script's pipe ends without `quit`: a bounded search still answers, an endless one is stopped.
+#[test]
+fn test_end_of_input_still_answers() {
+    for go in ["go depth 6", "go infinite", "go", "go ponder wtime 1000 btime 1000"] {
+        let out = run_uci_in_process(&format!("position startpos\n{go}\n"));
+        assert_eq!(out.matches("bestmove ").count(), 1, "{go}: {out}");
+        assert!(go != "go depth 6" || out.contains("info depth 6 "), "{out}");
+    }
+}
+
+/// `eval` prints the net's value and the one the search uses; they differ with few pieces left.
+#[test]
+fn test_eval_prints_the_damped_value_too() {
+    let cp = |fen: &str| -> Vec<i32> {
+        let out = run_uci_in_process(&format!("position fen {fen}\neval\nquit\n"));
+        out.lines().filter_map(|l| l.split("eval: ").nth(1)?.strip_suffix(" cp")?.parse().ok()).collect()
+    };
+    let full = cp("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKB1R w KQkq - 0 1");
+    assert_eq!((full.len(), full[0]), (2, full[1]));
+    let few = cp("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
+    assert_eq!(few[1], few[0] * 172 / 256);
 }
 
 /// Searching on with the old position without a word would look like a normal answer to the new one.

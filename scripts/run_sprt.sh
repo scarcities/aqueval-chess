@@ -7,7 +7,7 @@
 # You also need an opening book (EPD or PGN), e.g. UHO_Lichess_4852_v1.epd.
 #
 # Usage: scripts/run_sprt.sh gainer|big-gainer|nonreg|simplification <new-engine> <base-engine> <book.epd>
-# Env:   TC (default 8+0.08), CONCURRENCY (default 10), HASH (default 16), ROUNDS (default 12500:
+# Env:   TC (default 8+0.08), CONCURRENCY (default 10), HASH (default 16), THREADS (default 1), ROUNDS (default 12500:
 #        2 games per round, so the 25,000-game cap), PGN (default sprt.pgn), FASTCHESS
 #
 # Bounds (process rule 5, 2026-10-21 protocol), normalized Elo: gainer [0, 10];
@@ -36,7 +36,7 @@ done
 exec "${FASTCHESS:-fastchess}" \
     -engine cmd="$new" name=new \
     -engine cmd="$base" name=base \
-    -each tc="${TC:-8+0.08}" option.Hash="${HASH:-16}" option.Threads=1 \
+    -each tc="${TC:-8+0.08}" option.Hash="${HASH:-16}" option.Threads="${THREADS:-1}" \
     -openings file="$book" format="${book##*.}" order=random \
     -repeat -report penta=true -recover -rounds "${ROUNDS:-12500}" -concurrency "${CONCURRENCY:-10}" \
     -sprt $bounds alpha=0.05 beta=0.05 model=normalized \

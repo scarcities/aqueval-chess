@@ -93,7 +93,7 @@ On CPUs without AVX2, NNUE uses scalar inference. Set `AQUEVAL_NO_AVX2=1` to for
 
 ### Training data
 
-The bundled network, a (768 → 512)x2 → 1 SCReLU net, was trained on 313.4 million positions from aqueval chess's own self-play, scored by aqueval chess's own search with its previous nets (gen-2 to gen-3aux512), with aqueval chess's own trainer. That is an extended version of `scripts/nnue/train.py` with two more outputs that exist only during training; the extension is not in this repository yet. The self-play games start from opening positions taken from human Lichess games, followed by random moves. No Stockfish, Leela or other external evaluations, networks or tablebases were used. Details are in [docs/NNUE.md](docs/NNUE.md).
+The bundled network, a (768 → 768)x2 → 1 SCReLU net, was trained on 455.7 million positions from aqueval chess's own self-play, scored by aqueval chess's own search with its previous nets (gen-2 to gen-3aux512), with aqueval chess's own trainer. That is an extended version of `scripts/nnue/train.py` with two more outputs that exist only during training; the extension is not in this repository yet. The self-play games start from opening positions taken from human Lichess games, followed by random moves. No Stockfish, Leela or other external evaluations, networks or tablebases were used. Details are in [docs/NNUE.md](docs/NNUE.md).
 
 ## Testing
 

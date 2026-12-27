@@ -1,7 +1,7 @@
 # NNUE — Phase 3
 
-Status (2026-12-26): the engine has played with its own nets since 2026-10-26, today with a
-512-wide one (gen-4a); CHANGELOG.md lists every net and its test. The handcrafted eval (HCE)
+Status (2026-12-27): the engine has played with its own nets since 2026-10-26, today with a
+768-wide one (gen-4b); CHANGELOG.md lists every net and its test. The handcrafted eval (HCE)
 the first nets were compared with was removed on 2026-12-26. Everything here is aqueval chess's own code; outside sources were only read
 for concepts and for bullet's documented file layout (see "Sources").
 
@@ -89,7 +89,7 @@ needs no code change; the `EvalFile` option at run time still only loads nets of
 The trainer takes `--hidden H`, stores H in its checkpoints, and `eval` reads it off the file.
 Checked with a 512-wide net trained for two epochs on 2 M gen-1 positions: engine and trainer
 evals agree exactly, AVX2 and scalar bench alike (950126), bench nps 0.86 M vs 1.0 M at 256.
-The default net is 512 wide since 2026-12-25; the sections above describe the first, 256-wide nets.
+The default net was 512 wide from 2026-12-25 and is 768 wide since 2026-12-27; the sections above describe the first, 256-wide nets.
 
 This is bullet's `quantised.bin` for this net when saved with (bullet stores each `M × N`
 weight column-major, so the `256 × 768` feature weights come out feature-major):

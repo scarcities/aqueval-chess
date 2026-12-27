@@ -6,6 +6,11 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### gen-4b net, 768 wide, more data (bench 216919 → 180480)
+- New default net `nets/aqueval-gen4b-6b235ba0.nnue`, (768 → 768)x2 → 1: same targets and settings as gen-4a, 768 instead of 512 hidden neurons per side, trained on 455.7 M instead of 313.4 M positions from aqueval chess's own self-play. Validation loss on the same games 0.007954 → 0.007784. Bench nps 0.898 [0.872, 0.914] of the previous build on the reference machine (60 pairs, under load).
+- The output weights are rounded together so that the errors cancel out on sample positions, instead of one by one: +13.0 ± 7.2 Elo for an earlier 768-wide net at 25,000 nodes per move (two matches of 10,000 games against the same opponent). The trainer extension and this step are not in the repository yet.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main 79e0d61: +29.2 ± 14.5 Elo (nElo +48.0 ± 23.6), H1 after 834 games (2026-12-27). No time losses. A test stopped this early overestimates the gain. Not yet confirmed at 20+0.2.
+
 ### Search: nine winners of the third lab round, correction history learns from the node's own eval (bench 286012 → 216919)
 - Singular extensions: two plies when every other move is more than 40 cp below the singular bound (not in PV nodes); one ply less for a TT move that is not singular where the node should fail high anyway.
 - Transposition table: an entry of the same position and search keeps its place only if it is more than three plies deeper than the new one.

@@ -226,6 +226,15 @@ pub(crate) struct Heuristics {
     cut_count: [u32; MAX_PLY],
 }
 
+/// Squares attacked by the pawns of `by`.
+fn pawn_attacks(board: &Board, by: Color) -> u64 {
+    let pawns = board.pieces[PieceType::Pawn.index()] & board.colors[by.index()];
+    match by {
+        Color::White => (pawns.shift_north_east() | pawns.shift_north_west()).0,
+        Color::Black => (pawns.shift_south_east() | pawns.shift_south_west()).0,
+    }
+}
+
 /// History bonus of a cutoff at `depth`: linear, so that shallow cutoffs count for more than with a square.
 fn hist_bonus(depth: usize) -> i32 {
     (tp::HIST_MUL() * depth as i32 - tp::HIST_SUB()).clamp(0, tp::HIST_MAX())
@@ -323,6 +332,12 @@ impl Heuristics {
         let [k0, k1] = self.killers[ply];
         let history = &self.history[board.side_to_move.index()];
         let rows = [1, 2].map(|back| self.cont_row(ply, back).map(|r| &self.cont[r]));
+        // A knight, bishop, rook or queen should leave the attack of a pawn and not walk into one.
+        let pawn_attacks = pawn_attacks(board, !board.side_to_move);
+        let safety = move |m: Move| {
+            let heavier = board.piece_at(m.from_sq()).is_some_and(|p| !matches!(p.piece_type, PieceType::Pawn | PieceType::King));
+            if heavier { 8_000 * ((pawn_attacks >> m.from_sq() & 1) as i32 - (pawn_attacks >> m.to_sq() & 1) as i32) } else { 0 }
+        };
         move |m| {
             let col = Self::cont_col(board, m).unwrap_or(0);
             let cont: i32 = rows.iter().flatten().map(|row| row[col] as i32).sum();
@@ -336,7 +351,7 @@ impl Heuristics {
             } else {
                 0
             };
-            history[self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize] as i32 + 2 * cont + bonus
+            history[self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize] as i32 + 2 * cont + bonus + safety(m)
         }
     }
 
@@ -688,6 +703,8 @@ fn alpha_beta(
     }
 
     let prunable = beta - alpha == 1 && ply > 0 && !in_check;
+    // In the PV now or in an earlier search: such nodes are pruned and reduced less.
+    let tt_pv = beta - alpha > 1 || tt_entry.is_some_and(|e| e.pv);
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
     // Computed once: neither the position nor the moves before it change until the update below.
     let corr = if in_check { CorrSlots::default() } else { ctx.heur.corr_slots(board, ply) };
@@ -703,7 +720,7 @@ fn alpha_beta(
             .is_none_or(|e| static_eval > e);
 
     // Reverse futility pruning: near the leaves, a static eval far above beta holds.
-    if prunable && depth <= tp::RFP_DEPTH() as usize && beta.abs() < MATE_THRESHOLD && static_eval - tp::RFP_MARGIN() * (depth as i32 - improving as i32) >= beta {
+    if prunable && !tt_pv && depth <= tp::RFP_DEPTH() as usize && beta.abs() < MATE_THRESHOLD && static_eval - tp::RFP_MARGIN() * (depth as i32 - improving as i32) >= beta {
         return static_eval;
     }
 
@@ -787,7 +804,7 @@ fn alpha_beta(
             {
                 let singular_beta = tt_score - tp::SE_MARGIN() * depth as i32;
                 ctx.heur.excluded[ply] = m;
-                let v = alpha_beta(board, (depth - 1) / 2, ply, singular_beta - 1, singular_beta, cut_node, ctx);
+                let v = alpha_beta(board, (depth - 1) / 3, ply, singular_beta - 1, singular_beta, cut_node, ctx);
                 ctx.heur.excluded[ply] = Move::NULL;
                 if ctx.stop_flag.load(Ordering::Relaxed) {
                     return 0;
@@ -813,6 +830,7 @@ fn alpha_beta(
                 continue;
             }
         }
+        let hangs = depth >= 3 && i >= 3 && quiet && !in_check && !see_ge(board, m, 0);
         ctx.heur.record(board, ply, m);
         ctx.heur.prefetch_corr(ply);
         let undo = ctx.eval.make_move(board, m);
@@ -821,9 +839,11 @@ fn alpha_beta(
         // null-window search (log formula, one ply less at PV nodes, one more at cut nodes).
         let mut reduction = 0;
         if depth >= 3 && i >= 3 && quiet && !in_check && !board.is_in_check() {
-            // One ply more also when many replies to this node's moves have failed high.
-            reduction = (lmr::reduction(depth, i) + !improving as usize + cut_node as usize + (ctx.heur.cut_count[ply + 1] > 3) as usize)
-                .saturating_sub(pv_node as usize)
+            // One ply more also when many replies to this node's moves have failed high, and when the move loses
+            // material; one less in or near the PV and where the correction history changes the eval a lot.
+            let corrected = raw_eval.is_some_and(|raw| (static_eval - raw).abs() > 50);
+            reduction = (lmr::reduction(depth, i) + !improving as usize + cut_node as usize + (ctx.heur.cut_count[ply + 1] > 3) as usize + hangs as usize)
+                .saturating_sub(tt_pv as usize + corrected as usize)
                 .min(depth - 2);
         } else if depth >= 3 && i >= 3 && picker.stage == PICK_BAD_CAPTURES && !in_check && !board.is_in_check() {
             // Captures that lose material come last: one ply less.
@@ -856,7 +876,7 @@ fn alpha_beta(
                 if !in_check && !m.is_capture() && score > static_eval {
                     ctx.heur.update_corr(&corr, raw_eval.expect("not in check"), score, depth);
                 }
-                store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply, raw_eval);
+                store_unless_near_50(ctx, board, key, m, score, depth as i32, Bound::Lower, ply, raw_eval, tt_pv);
             }
             return score;
         }
@@ -880,10 +900,16 @@ fn alpha_beta(
     }
     let bound = if best_move == Move::NULL { Bound::Upper } else { Bound::Exact };
     let quiet_best = best_move == Move::NULL || !best_move.is_capture();
+    if best_move != Move::NULL && quiet_best {
+        // The best move of a PV node teaches the histories like one that cut.
+        ctx.heur.find_threats(board, ply);
+        ctx.heur.update(board.side_to_move.index(), ply, best_move, &tried_quiets[..quiets_tried], depth);
+        ctx.heur.update_cont(board, ply, best_move, &tried_quiets[..quiets_tried], depth);
+    }
     if !in_check && quiet_best && (bound == Bound::Exact || best_score < static_eval) {
         ctx.heur.update_corr(&corr, raw_eval.expect("not in check"), best_score, depth);
     }
-    store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply, raw_eval);
+    store_unless_near_50(ctx, board, key, best_move, best_score, depth as i32, bound, ply, raw_eval, tt_pv);
     best_score
 }
 
@@ -938,9 +964,9 @@ fn has_non_pawn_material(board: &Board) -> bool {
 /// Stores in the TT unless the 50-move rule is near: a score shaped by an upcoming draw would
 /// be reused for the same position with a fresh clock (probes are already skipped there).
 #[allow(clippy::too_many_arguments)] // the TT entry's fields plus the board and context
-fn store_unless_near_50(ctx: &mut SearchContext, board: &Board, key: u64, m: Move, score: i32, depth: i32, bound: Bound, ply: usize, eval: Option<i32>) {
+fn store_unless_near_50(ctx: &mut SearchContext, board: &Board, key: u64, m: Move, score: i32, depth: i32, bound: Bound, ply: usize, eval: Option<i32>, pv: bool) {
     if board.halfmove_clock < 90 {
-        ctx.tt.store(key, m, score, depth, bound, ply, eval);
+        ctx.tt.store(key, m, score, depth, bound, ply, eval, pv);
     }
 }
 
@@ -1031,6 +1057,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
 
     let mut best_score = -MATE_SCORE + ply as i32;
     let mut equal_trade = i32::MAX; // what a capture that wins nothing might still reach
+    let tt_pv = beta - alpha > 1 || tt_entry.is_some_and(|e| e.pv);
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
     if let Some(raw) = raw_eval {
         let stand_pat = raw + ctx.heur.correction(&ctx.heur.corr_slots(board, ply));
@@ -1095,7 +1122,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
             return 0;
         }
         if score >= beta {
-            store_unless_near_50(ctx, board, key, m, score, 0, Bound::Lower, ply, raw_eval);
+            store_unless_near_50(ctx, board, key, m, score, 0, Bound::Lower, ply, raw_eval, tt_pv);
             return score;
         }
         if score > best_score {
@@ -1105,7 +1132,7 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         alpha = alpha.max(score);
     }
     let bound = if best_score > alpha_orig { Bound::Exact } else { Bound::Upper };
-    store_unless_near_50(ctx, board, key, best_move, best_score, 0, bound, ply, raw_eval);
+    store_unless_near_50(ctx, board, key, best_move, best_score, 0, bound, ply, raw_eval, tt_pv);
     best_score
 }
 

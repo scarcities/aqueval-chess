@@ -61,9 +61,9 @@ tunables! {
     SE_DEPTH = 8, 5, 12;
     SE_MARGIN = 2, 1, 5;
     // History bonus HIST_MUL·depth − HIST_SUB, capped at HIST_MAX.
-    HIST_MUL = 180, 60, 400;
-    HIST_SUB = 80, 0, 300;
-    HIST_MAX = 1250, 400, 3000;
+    HIST_MUL = 260, 60, 400;
+    HIST_SUB = 120, 0, 300;
+    HIST_MAX = 1800, 400, 3000;
     // Aspiration window half-width at the start.
     ASP_DELTA = 20, 8, 60;
     // Internal iterative reduction from this depth.

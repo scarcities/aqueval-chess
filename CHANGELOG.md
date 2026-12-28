@@ -6,6 +6,16 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: eight winners of the fifth lab round (bench 205921 → 228900)
+- A TT entry remembers whether its position was ever in a principal variation (one bit, taken from the age). Such nodes are not cut by reverse futility pruning, and their quiet moves are reduced one ply less, as in PV nodes before.
+- Late move reductions: one ply more for quiet moves that lose material by SEE, one ply less where the correction history moves the eval by more than 50.
+- Quiet move order: a knight, bishop, rook or queen gets 8,000 in history units for leaving the attack of a pawn and loses as much for walking into one.
+- The best quiet move of a PV node teaches the histories like a move that cut.
+- History bonuses are steeper: 260·depth − 120, capped at 1800 (before 180·depth − 80, capped at 1250).
+- The search that tests a TT move for being singular runs at a third of the depth instead of half.
+- 28 ideas were measured at once in 1,200 matches between random combinations and their opposites (48,000 games, 80,000 nodes per move); each of the eight above one standard error went into the joint SPRT.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main 1832e47: +6.1 ± 4.9 Elo (nElo +10.8 ± 8.6), H1 after 6,226 games (2026-12-28). 13 time losses, 8 of them by the old version, in clusters on both sides while the PC was under load. The tested build had the ideas as switches; this code searches the same nodes in 400 positions to depth 14. Not yet confirmed at 20+0.2.
+
 ### Search: eight winners of the fourth lab round (bench 180480 → 205921)
 - Razoring: up to depth 3, a node whose eval is more than 450 + 250 per ply below alpha goes to quiescence, and is done if that agrees.
 - History bonuses grow with the depth (180·depth − 80) instead of its square, still capped at 1250.

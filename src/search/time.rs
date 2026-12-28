@@ -17,7 +17,7 @@ impl TimeManager {
     /// - `movetime`: Exact time dedicated to this move (hard limit only: the search uses all of it).
     /// - `wtime` / `btime`: Remaining clock time in milliseconds.
     /// - `winc` / `binc`: Clock increment in milliseconds.
-    /// - `movestogo`: Moves until next time control (default 25 with an increment, 40 without).
+    /// - `movestogo`: Moves until next time control (default 20 with an increment, 40 without).
     pub fn calculate_limits(
         side: Color,
         wtime: Option<u64>,
@@ -48,7 +48,7 @@ impl TimeManager {
 
             let remaining = remaining.max(1);
             // Sudden death without increment: keep more in reserve, nothing comes back.
-            let moves = movestogo.unwrap_or(if inc == 0 { 40 } else { 25 }).clamp(1, 50);
+            let moves = movestogo.unwrap_or(if inc == 0 { 40 } else { 20 }).clamp(1, 50);
 
             // Base allocation per move
             let base = (remaining / moves) + (inc * 3 / 4);

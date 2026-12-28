@@ -325,7 +325,10 @@ fn test_subprocess_contempt_scores_draws() {
         (bestmove.split_whitespace().next().unwrap_or("").to_string(), score)
     };
     // A negative contempt makes the draw worth +100 for Black, more than any normal move.
-    assert_eq!(run(-100), ("f6g8".to_string(), Some(100)));
+    // Draws carry a noise of one centipawn (`draw_score`).
+    let (best, score) = run(-100);
+    assert_eq!(best, "f6g8");
+    assert!((99..=101).contains(&score.unwrap()), "draw scored {score:?}");
     // A positive contempt makes Black avoid it.
     assert_ne!(run(100).0, "f6g8");
 }

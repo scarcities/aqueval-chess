@@ -50,8 +50,8 @@ tunables! {
     LMP_BASE = 3, 1, 8;
     // SEE pruning margins per ply (captures, quiet moves), negative.
     SEE_DEPTH = 6, 3, 10;
-    SEE_CAPTURE = -97, -200, -30;
-    SEE_QUIET = -50, -150, -10;
+    SEE_CAPTURE = -146, -300, -30;
+    SEE_QUIET = -75, -200, -10;
     // Futility pruning: static eval + FUT_MARGIN·depth + (improving ? FUT_IMPROVING : FUT_OTHER) ≤ alpha.
     FUT_DEPTH = 4, 2, 8;
     FUT_MARGIN = 79, 30, 160;
@@ -60,8 +60,9 @@ tunables! {
     // Singular extension: depth from SE_DEPTH, margin SE_MARGIN·depth.
     SE_DEPTH = 8, 5, 12;
     SE_MARGIN = 2, 1, 5;
-    // History bonus HIST_MUL·depth², capped at HIST_MAX.
-    HIST_MUL = 17, 4, 40;
+    // History bonus HIST_MUL·depth − HIST_SUB, capped at HIST_MAX.
+    HIST_MUL = 180, 60, 400;
+    HIST_SUB = 80, 0, 300;
     HIST_MAX = 1250, 400, 3000;
     // Aspiration window half-width at the start.
     ASP_DELTA = 20, 8, 60;

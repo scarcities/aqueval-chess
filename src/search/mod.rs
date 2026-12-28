@@ -226,6 +226,11 @@ pub(crate) struct Heuristics {
     cut_count: [u32; MAX_PLY],
 }
 
+/// History bonus of a cutoff at `depth`: linear, so that shallow cutoffs count for more than with a square.
+fn hist_bonus(depth: usize) -> i32 {
+    (tp::HIST_MUL() * depth as i32 - tp::HIST_SUB()).clamp(0, tp::HIST_MAX())
+}
+
 impl Heuristics {
     fn new() -> Box<Self> {
         Box::new(Self {
@@ -259,12 +264,12 @@ impl Heuristics {
             self.killers[ply][1] = self.killers[ply][0];
             self.killers[ply][0] = m;
         }
-        let bonus = (tp::HIST_MUL() * (depth * depth) as i32).min(tp::HIST_MAX());
+        let bonus = hist_bonus(depth);
         for &q in tried {
             let b = if q == m { bonus } else { -bonus };
             let class = self.threat_class(ply, q);
             let h = &mut self.history[side][class][q.from_sq() as usize][q.to_sq() as usize];
-            // Gravity: entries saturate at ±HIST_MAX, far below the killer scores.
+            // Gravity: entries saturate at ±HIST_MAX.
             *h = (*h as i32 + b - *h as i32 * b.abs() / HIST_MAX) as i16;
         }
     }
@@ -319,24 +324,26 @@ impl Heuristics {
         let history = &self.history[board.side_to_move.index()];
         let rows = [1, 2].map(|back| self.cont_row(ply, back).map(|r| &self.cont[r]));
         move |m| {
-            if m == k0 {
-                900_000
+            let col = Self::cont_col(board, m).unwrap_or(0);
+            let cont: i32 = rows.iter().flatten().map(|row| row[col] as i32).sum();
+            // Killers and the counter move get a head start, a move with a much better history still passes them.
+            let bonus = if m == k0 {
+                16_000
             } else if m == k1 {
-                800_000
+                10_000
             } else if m == counter {
-                750_000
+                8_000
             } else {
-                let col = Self::cont_col(board, m).unwrap_or(0);
-                let cont: i32 = rows.iter().flatten().map(|row| row[col] as i32).sum();
-                history[self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize] as i32 + 2 * cont
-            }
+                0
+            };
+            history[self.threat_class(ply, m)][m.from_sq() as usize][m.to_sq() as usize] as i32 + 2 * cont + bonus
         }
     }
 
     /// Rewards the quiet move that failed high and punishes the quiets tried before it,
     /// for the 1-ply and 2-ply continuations.
     fn update_cont(&mut self, board: &Board, ply: usize, best: Move, tried: &[Move], depth: usize) {
-        let bonus = (tp::HIST_MUL() * (depth * depth) as i32).min(tp::HIST_MAX());
+        let bonus = hist_bonus(depth);
         for &m in tried {
             let b = if m == best { bonus } else { -bonus };
             for back in [1, 2] {
@@ -700,6 +707,14 @@ fn alpha_beta(
         return static_eval;
     }
 
+    // Razoring: far below alpha near the leaves only captures can help; quiescence checks that.
+    if prunable && depth <= 3 && excluded == Move::NULL && alpha.abs() < MATE_THRESHOLD && static_eval + 450 + 250 * (depth as i32) < alpha {
+        let score = quiescence(board, ply, alpha, beta, ctx);
+        if score <= alpha || ctx.stop_flag.load(Ordering::Relaxed) {
+            return score;
+        }
+    }
+
     // Null move pruning: if passing still fails high, a real move will too. Not in PV nodes,
     // in check, twice in a row, or without pieces (pawn endgames are prone to zugzwang).
     if prunable
@@ -785,8 +800,8 @@ fn alpha_beta(
                     // node fails high on at least two moves; cut without searching the TT move.
                     return singular_beta;
                 } else if tt_score >= beta || cut_node {
-                    // Not singular, but likely to fail high anyway: one ply less.
-                    extension = -1;
+                    // Not singular, but likely to fail high anyway: one ply less, two when the TT score says so.
+                    extension = -1 - (tt_score >= beta && !pv_node) as i32;
                 }
             }
         }
@@ -937,7 +952,9 @@ fn raw_eval(board: &Board, entry: Option<TtEntry>, ctx: &mut SearchContext) -> i
 
 /// Score of a draw for the side to move at `ply`: the root side (even plies) gets −contempt.
 fn draw_score(ply: usize, ctx: &SearchContext) -> i32 {
-    if ply.is_multiple_of(2) { -ctx.limits.contempt } else { ctx.limits.contempt }
+    // Draws differ by a centipawn either way, so that the search does not settle on the first one.
+    let noise = (ctx.stats.nodes & 2) as i32 - 1;
+    noise + if ply.is_multiple_of(2) { -ctx.limits.contempt } else { ctx.limits.contempt }
 }
 
 /// Draw by repetition for the search: any earlier occurrence of this position on the search
@@ -1013,12 +1030,14 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     let mut best_move = Move::NULL;
 
     let mut best_score = -MATE_SCORE + ply as i32;
+    let mut equal_trade = i32::MAX; // what a capture that wins nothing might still reach
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
     if let Some(raw) = raw_eval {
         let stand_pat = raw + ctx.heur.correction(&ctx.heur.corr_slots(board, ply));
         if stand_pat >= beta {
             return beta + (stand_pat - beta) / 2; // the eval alone does not prove its full lead
         }
+        equal_trade = stand_pat + 250;
         alpha = alpha.max(stand_pat);
         best_score = stand_pat;
     }
@@ -1058,6 +1077,11 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
         }
         // Moves that lose material cannot raise a stand-pat score.
         if !in_check && !see_ge(board, m, 0) {
+            continue;
+        }
+        // Captures that win nothing are not worth a look that far below alpha.
+        if equal_trade <= alpha && !m.is_promotion() && !see_ge(board, m, 1) {
+            best_score = best_score.max(equal_trade);
             continue;
         }
         ctx.heur.record(board, ply, m); // for the correction history
@@ -1549,10 +1573,15 @@ mod tests {
         scores.into_inner().pop().unwrap()
     }
 
+    /// A draw scores 0 or, with the noise of `draw_score`, one centipawn either way.
+    fn assert_draw(score: &str) {
+        assert!(["cp -1", "cp 0", "cp 1"].contains(&score), "{score} is not a draw");
+    }
+
     #[test]
     fn test_qsearch_sees_material_draw_and_knight_promotion() {
         // Rb2 Bxb2 leaves K+B v K: a draw, not a rook down.
-        assert_eq!(score_of_move("7k/8/8/8/8/2b5/8/1R5K w - - 0 1", "b1b2"), "cp 0");
+        assert_draw(&score_of_move("7k/8/8/8/8/2b5/8/1R5K w - - 0 1", "b1b2"));
         // After a6, f8=N# mates (f8=Q only stalemates).
         assert_eq!(score_of_move("8/p3NPBk/5K2/P7/8/8/8/8 b - - 0 1", "a7a6"), "mate -1");
     }
@@ -1611,7 +1640,7 @@ mod tests {
     fn test_mate_and_stalemate_in_the_tree() {
         // Staged move picker: a node without legal moves is mate or stalemate, found after the loop.
         assert_eq!(score_of_move_depth2("6k1/5ppp/8/8/8/8/8/K3R3 w - - 0 1", "e1e8"), "mate 1");
-        assert_eq!(score_of_move_depth2("k7/8/1Q6/8/8/8/8/K7 w - - 0 1", "a1a2"), "cp 0");
+        assert_draw(&score_of_move_depth2("k7/8/1Q6/8/8/8/8/K7 w - - 0 1", "a1a2"));
     }
 
     #[test]

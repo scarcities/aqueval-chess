@@ -6,6 +6,18 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Search: eight winners of the fourth lab round (bench 180480 → 205921)
+- Razoring: up to depth 3, a node whose eval is more than 450 + 250 per ply below alpha goes to quiescence, and is done if that agrees.
+- History bonuses grow with the depth (180·depth − 80) instead of its square, still capped at 1250.
+- Killers and the counter move no longer have a fixed place before all other quiet moves. They get a head start of 16,000, 10,000 and 8,000 in history units, so a move with a much better history passes them.
+- Quiescence skips captures that win no material when the eval plus 250 does not reach alpha.
+- Singular extensions: two plies less instead of one for a TT move that is not singular and has a score above beta (not in PV nodes).
+- SEE pruning margins half as wide again: −146 per ply for captures, −75 for quiet moves.
+- With an increment and no `movestogo`, time is shared over 20 instead of 25 moves.
+- Draws score one centipawn above or below zero, so the search does not settle on the first one.
+- 35 ideas were measured at once in 300 matches between random combinations and their opposites (12,000 games, 8+0.08); each of the eight above one standard error went into the joint SPRT.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main 72e9932: +33.4 ± 14.4 Elo (nElo +61.5 ± 26.4), H1 after 668 games (2026-12-27). No time losses. A test stopped this early overestimates the gain. The tested build had the ideas as switches; this code searches the same nodes in 400 positions to depth 14. Not yet confirmed at 20+0.2.
+
 ### gen-4b net, 768 wide, more data (bench 216919 → 180480)
 - New default net `nets/aqueval-gen4b-6b235ba0.nnue`, (768 → 768)x2 → 1: same targets and settings as gen-4a, 768 instead of 512 hidden neurons per side, trained on 455.7 M instead of 313.4 M positions from aqueval chess's own self-play. Validation loss on the same games 0.007954 → 0.007784. Bench nps 0.898 [0.872, 0.914] of the previous build on the reference machine (60 pairs, under load).
 - The output weights are rounded together so that the errors cancel out on sample positions, instead of one by one: +13.0 ± 7.2 Elo for an earlier 768-wide net at 25,000 nodes per move (two matches of 10,000 games against the same opponent). The trainer extension and this step are not in the repository yet.

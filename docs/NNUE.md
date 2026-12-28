@@ -1,7 +1,7 @@
 # NNUE — Phase 3
 
-Status (2026-12-27): the engine has played with its own nets since 2026-10-26, today with a
-768-wide one (gen-4b); CHANGELOG.md lists every net and its test. The handcrafted eval (HCE)
+Status (2026-12-28): the engine has played with its own nets since 2026-10-26, today with a
+768-wide one (gen-5); CHANGELOG.md lists every net and its test. The handcrafted eval (HCE)
 the first nets were compared with was removed on 2026-12-26. Everything here is aqueval chess's own code; outside sources were only read
 for concepts and for bullet's documented file layout (see "Sources").
 

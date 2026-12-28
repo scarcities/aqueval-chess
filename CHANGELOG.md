@@ -6,6 +6,12 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### gen-5 net, mirrored inputs, twice the data (bench 228900 → 259052)
+- New default net `nets/aqueval-gen5-adadccc9.nnue`, (768 → 768)x2 → 1 as before, trained for 20 epochs on 912.8 M instead of 455.7 M positions, all from aqueval chess's own play. 97 M of them come from inside search trees instead of from the games. Validation loss on the same games 0.007784 → 0.007745.
+- Mirrored inputs: a view whose own king stands on files e-h is flipped left to right, so every position also teaches its mirror image. The last byte of the net file marks such a net; the engine still plays plain ones. A king crossing between files d and e rebuilds its own view. Bench nps 0.935 of the previous build on the reference machine (40 pairs, under load, not the same tree).
+- At 25,000 nodes per move, 10,000 games each against main 764a930: +93.5 ± 5.2 Elo, gen-4b +68.4 ± 5.1.
+- SPRT 8+0.08 [0, 10], 16 MB, with the search of main 1832e47 on both sides: +13.6 ± 9.1 Elo (nElo +22.4 ± 15.0), H1 after 2,066 games (2026-12-28). No time losses. Not tested again together with the winners of lab round 5, and not yet confirmed at 20+0.2.
+
 ### Search: eight winners of the fifth lab round (bench 205921 → 228900)
 - A TT entry remembers whether its position was ever in a principal variation (one bit, taken from the age). Such nodes are not cut by reverse futility pruning, and their quiet moves are reduced one ply less, as in PV nodes before.
 - Late move reductions: one ply more for quiet moves that lose material by SEE, one ply less where the correction history moves the eval by more than 50.

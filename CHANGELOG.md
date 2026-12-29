@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### No reverse futility pruning in singular searches (bench 230768 → 191337)
+- A singular search asks whether the other moves come close to the best one. Reverse futility pruning could answer with the static eval of the whole position, which includes the move that is left out. Such searches now go on to the moves.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main cde7e9d: +7.7 ± 5.9 Elo (nElo +14.5 ± 11.0), H1 after 3,818 games (2026-12-31), no losses on time in either engine. The same change on an older main had stayed undecided at +2.8 ± 3.0 Elo after 17,080 games, so the true gain is probably nearer to 4.
+
 ### More time for a falling score (bench 230768, same search)
 - From depth 6 on the soft limit now also depends on the score: compared with the score after the previous move and with that of three iterations ago, a drop gives up to 170 % of the time and a rise down to 70 % (`falling_pct`). Both sides of the test used the same share of their clock.
 - SPRT 8+0.08 [0, 10], 16 MB, vs 426a094: +5.8 ± 4.7 Elo (nElo +11.0 ± 8.8), H1 after 5,996 games, no losses on time in either engine. The test was paused once after 2,898 games and went on with the same binaries.

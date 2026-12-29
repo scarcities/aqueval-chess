@@ -39,7 +39,7 @@ cargo build --release
 ./target/release/aqueval bench
 ```
 
-The line `Nodes searched  : …` must show exactly the bench signature in `tests/bench_regression.rs` (230768 with the gen-6 net). Nodes/second will differ
+The line `Nodes searched  : …` must show exactly the bench signature in `tests/bench_regression.rs` (191337 with the gen-6 net). Nodes/second will differ
 from the Linux machine; the node count must not.
 
 ## If the bench differs

@@ -740,8 +740,9 @@ fn alpha_beta(
             .find(|&e| e != NO_EVAL)
             .is_none_or(|e| static_eval > e);
 
-    // Reverse futility pruning: near the leaves, a static eval far above beta holds.
-    if prunable && !tt_pv && depth <= tp::RFP_DEPTH() as usize && beta.abs() < MATE_THRESHOLD && static_eval - tp::RFP_MARGIN() * (depth as i32 - improving as i32) >= beta {
+    // Reverse futility pruning: near the leaves, a static eval far above beta holds. Not in a singular search:
+    // the eval belongs to the position with the excluded move, so it says nothing about the other moves.
+    if prunable && !tt_pv && excluded == Move::NULL && depth <= tp::RFP_DEPTH() as usize && beta.abs() < MATE_THRESHOLD && static_eval - tp::RFP_MARGIN() * (depth as i32 - improving as i32) >= beta {
         return static_eval;
     }
 

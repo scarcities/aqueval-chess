@@ -86,6 +86,9 @@ fn run_datagen(args: &[String]) {
     }
 }
 
+#[global_allocator]
+static PAGES: aqueval::pages::Pages = aqueval::pages::Pages;
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 

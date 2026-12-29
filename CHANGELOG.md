@@ -6,11 +6,16 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Large memory pages on Linux (bench 259052, same search)
+- Hash, net, correction and continuation history and the eval cache ask Linux for 2 MB pages (`src/pages.rs`). The search jumps around in these tables all the time, and with 4 KB pages many of the reads miss the CPU's address cache as well. If the system refuses, nothing changes. Windows and macOS are untouched.
+- Time per node, same search tree: 0.963 of main 0017658 on the reference machine, where the system hands out large pages without being asked; 0.92 at 16 MB and 0.87 at 256 MB hash on a cloud machine that only gives them on request, as many distributions do.
+- SPRT 8+0.08 [-8, 0], 16 MB, vs main 0017658: +5.3 ± 6.5 Elo (nElo +9.6 ± 11.9), H1 after 3,292 games (2026-12-29). 52 games were lost on time (27 by the new version, 25 by main), nearly all in two spells of a few minutes in which another job had filled the machine's memory; without those pairs LLR 2.99, still H1. Not yet confirmed at 20+0.2.
+
 ### gen-5 net, mirrored inputs, twice the data (bench 228900 → 259052)
 - New default net `nets/aqueval-gen5-adadccc9.nnue`, (768 → 768)x2 → 1 as before, trained for 20 epochs on 912.8 M instead of 455.7 M positions, all from aqueval chess's own play. 97 M of them come from inside search trees instead of from the games. Validation loss on the same games 0.007784 → 0.007745.
 - Mirrored inputs: a view whose own king stands on files e-h is flipped left to right, so every position also teaches its mirror image. The last byte of the net file marks such a net; the engine still plays plain ones. A king crossing between files d and e rebuilds its own view. Bench nps 0.935 of the previous build on the reference machine (40 pairs, under load, not the same tree).
 - At 25,000 nodes per move, 10,000 games each against main 764a930: +93.5 ± 5.2 Elo, gen-4b +68.4 ± 5.1.
-- SPRT 8+0.08 [0, 10], 16 MB, with the search of main 1832e47 on both sides: +13.6 ± 9.1 Elo (nElo +22.4 ± 15.0), H1 after 2,066 games (2026-12-28). No time losses. Not tested again together with the winners of lab round 5, and not yet confirmed at 20+0.2.
+- SPRT 8+0.08 [0, 10], 16 MB, with the search of main 1832e47 on both sides: +13.6 ± 9.1 Elo (nElo +22.4 ± 15.0), H1 after 2,066 games (2026-12-28). No time losses. Confirmed at 20+0.2 together with the other two of lab round 4, lab round 5 and the gen-5 net: +56.8 ± 8.7 Elo against main 72e9932 in 2,000 games (2026-12-28).
 
 ### Search: eight winners of the fifth lab round (bench 205921 → 228900)
 - A TT entry remembers whether its position was ever in a principal variation (one bit, taken from the age). Such nodes are not cut by reverse futility pruning, and their quiet moves are reduced one ply less, as in PV nodes before.
@@ -20,7 +25,7 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 - History bonuses are steeper: 260·depth − 120, capped at 1800 (before 180·depth − 80, capped at 1250).
 - The search that tests a TT move for being singular runs at a third of the depth instead of half.
 - 28 ideas were measured at once in 1,200 matches between random combinations and their opposites (48,000 games, 80,000 nodes per move); each of the eight above one standard error went into the joint SPRT.
-- SPRT 8+0.08 [0, 10], 16 MB, vs main 1832e47: +6.1 ± 4.9 Elo (nElo +10.8 ± 8.6), H1 after 6,226 games (2026-12-28). 13 time losses, 8 of them by the old version, in clusters on both sides while the PC was under load. The tested build had the ideas as switches; this code searches the same nodes in 400 positions to depth 14. Not yet confirmed at 20+0.2.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main 1832e47: +6.1 ± 4.9 Elo (nElo +10.8 ± 8.6), H1 after 6,226 games (2026-12-28). 13 time losses, 8 of them by the old version, in clusters on both sides while the PC was under load. The tested build had the ideas as switches; this code searches the same nodes in 400 positions to depth 14. Confirmed at 20+0.2 together with the other two of lab round 4, lab round 5 and the gen-5 net: +56.8 ± 8.7 Elo against main 72e9932 in 2,000 games (2026-12-28).
 
 ### Search: eight winners of the fourth lab round (bench 180480 → 205921)
 - Razoring: up to depth 3, a node whose eval is more than 450 + 250 per ply below alpha goes to quiescence, and is done if that agrees.
@@ -32,7 +37,7 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 - With an increment and no `movestogo`, time is shared over 20 instead of 25 moves.
 - Draws score one centipawn above or below zero, so the search does not settle on the first one.
 - 35 ideas were measured at once in 300 matches between random combinations and their opposites (12,000 games, 8+0.08); each of the eight above one standard error went into the joint SPRT.
-- SPRT 8+0.08 [0, 10], 16 MB, vs main 72e9932: +33.4 ± 14.4 Elo (nElo +61.5 ± 26.4), H1 after 668 games (2026-12-27). No time losses. A test stopped this early overestimates the gain. The tested build had the ideas as switches; this code searches the same nodes in 400 positions to depth 14. Not yet confirmed at 20+0.2.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main 72e9932: +33.4 ± 14.4 Elo (nElo +61.5 ± 26.4), H1 after 668 games (2026-12-27). No time losses. A test stopped this early overestimates the gain. The tested build had the ideas as switches; this code searches the same nodes in 400 positions to depth 14. Confirmed at 20+0.2 together with the other two of lab round 4, lab round 5 and the gen-5 net: +56.8 ± 8.7 Elo against main 72e9932 in 2,000 games (2026-12-28).
 
 ### gen-4b net, 768 wide, more data (bench 216919 → 180480)
 - New default net `nets/aqueval-gen4b-6b235ba0.nnue`, (768 → 768)x2 → 1: same targets and settings as gen-4a, 768 instead of 512 hidden neurons per side, trained on 455.7 M instead of 313.4 M positions from aqueval chess's own self-play. Validation loss on the same games 0.007954 → 0.007784. Bench nps 0.898 [0.872, 0.914] of the previous build on the reference machine (60 pairs, under load).

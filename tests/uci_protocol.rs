@@ -239,8 +239,9 @@ fn test_subprocess_ponderhit_keeps_searching_on_the_clock() {
     let elapsed = start.elapsed().as_millis() as u64;
     session.quit();
     // ponderhit starts the clock from `go ponder`: the engine searches on (it used to move at
-    // once), but stays well inside the 10 s it was given.
-    assert!((100..10_000).contains(&elapsed), "bestmove {elapsed} ms after ponderhit");
+    // once), but stays well inside the 10 s it was given. A settled best move with most of the
+    // nodes may be played after 74 ms: 10 s / 40 moves · 0.8 · 75 % · 50 %.
+    assert!((50..10_000).contains(&elapsed), "bestmove {elapsed} ms after ponderhit");
     // The reply comes from the TT and can be missing after a collision; when present it follows `ponder`.
     let tokens: Vec<&str> = bestmove.split_whitespace().collect();
     assert!(tokens.len() == 1 || (tokens.len() == 3 && tokens[1] == "ponder"), "bad bestmove line: {bestmove}");

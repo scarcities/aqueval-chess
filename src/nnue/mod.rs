@@ -12,8 +12,13 @@ use crate::types::{Color, Piece};
 
 /// Input features: 2 colours (own / enemy) × 6 piece types × 64 squares.
 pub const INPUTS: usize = 768;
-/// Hidden neurons per perspective, taken from the embedded net's size by build.rs.
-pub const HIDDEN: usize = include!(concat!(env!("OUT_DIR"), "/nnue_hidden.rs"));
+/// (Hidden neurons per perspective, king zones), taken from the embedded net's size by build.rs.
+const SHAPE: (usize, usize) = include!(concat!(env!("OUT_DIR"), "/nnue_shape.rs"));
+pub const HIDDEN: usize = SHAPE.0;
+/// Sets of feature weights; the own king's square chooses one (see `Network::view`).
+pub const ZONES: usize = SHAPE.1;
+/// Rows from one set to the next: a power of two above INPUTS, so a view is one xor (the rows between stay unused).
+const STRIDE: usize = 1024;
 /// Quantisation of the feature transformer (weights and bias) and of the clipped activation.
 pub const QA: i32 = 255;
 /// Quantisation of the output weights.
@@ -40,8 +45,8 @@ impl Accumulator {
 /// Quantised network. Field order and types follow the net file exactly.
 #[repr(C)]
 pub struct Network {
-    /// Feature transformer, one row of HIDDEN weights per input feature (× QA).
-    pub feature_weights: [Accumulator; INPUTS],
+    /// Feature transformer, one row of HIDDEN weights per input feature (× QA), a set every STRIDE rows.
+    pub feature_weights: [Accumulator; (ZONES - 1) * STRIDE + INPUTS],
     /// Feature transformer bias (× QA).
     pub feature_bias: Accumulator,
     /// Output weights: [0] for the side to move's accumulator, [1] for the other side's (× QB).
@@ -56,11 +61,11 @@ pub struct Network {
 }
 
 /// Bytes of the net data before padding: all i16, little-endian.
-pub const NET_BYTES: usize = 2 * (INPUTS * HIDDEN + HIDDEN + 2 * HIDDEN + 1);
+pub const NET_BYTES: usize = 2 * (ZONES * INPUTS * HIDDEN + HIDDEN + 2 * HIDDEN + 1);
 /// bullet pads `quantised.bin` to a multiple of 64 bytes.
 pub const NET_BYTES_PADDED: usize = NET_BYTES.div_ceil(64) * 64;
 
-/// Index of the feature for `piece` on `sq`, seen from `perspective` and not mirrored (see `Network::mirror`): own pieces
+/// Index of the feature for `piece` on `sq`, seen from `perspective`, not mirrored and in the first set (see `Network::view`): own pieces
 /// first, then enemy pieces, each P N B R Q K × 64 squares; Black's view is mirrored vertically so that
 /// both sides see their own pieces moving "up" the board.
 #[inline(always)]
@@ -76,16 +81,17 @@ impl Network {
     pub fn from_bytes(bytes: &[u8]) -> Result<Box<Network>, String> {
         if bytes.len() != NET_BYTES && bytes.len() != NET_BYTES_PADDED {
             return Err(format!(
-                "net file has {} bytes, expected {} or {} for a (768 -> {})x2 -> 1 net",
+                "net file has {} bytes, expected {} or {} for a ({}x768 -> {})x2 -> 1 net",
                 bytes.len(),
                 NET_BYTES,
                 NET_BYTES_PADDED,
+                ZONES,
                 HIDDEN
             ));
         }
         let mirrored = match &bytes[NET_BYTES..] {
-            [zeros @ .., 1] if zeros.iter().all(|&b| b == 0) => true,
-            padding if padding.iter().all(|&b| b == 0) => false,
+            [zeros @ .., 1] if ZONES == 1 && zeros.iter().all(|&b| b == 0) => true,
+            padding if padding.iter().all(|&b| b == 0) => ZONES > 1,
             _ => return Err("net of an unknown shape: unexpected bytes after the last weight".into()),
         };
         // SAFETY: Network is integers and bools only; all-zero is a valid value (false).
@@ -100,8 +106,8 @@ impl Network {
                 *v = words.next().expect("size checked above");
             }
         };
-        for row in net.feature_weights.iter_mut() {
-            fill(row);
+        for set in net.feature_weights.chunks_mut(STRIDE) {
+            set[..INPUTS].iter_mut().for_each(&mut fill);
         }
         fill(&mut net.feature_bias);
         for row in net.output_weights.iter_mut() {
@@ -126,7 +132,8 @@ impl Network {
         let mut out = Vec::with_capacity(NET_BYTES);
         let rows = self
             .feature_weights
-            .iter()
+            .chunks(STRIDE)
+            .flat_map(|set| &set[..INPUTS])
             .chain([&self.feature_bias])
             .chain(self.output_weights.iter());
         for row in rows {
@@ -135,28 +142,35 @@ impl Network {
             }
         }
         out.extend_from_slice(&self.output_bias.to_le_bytes());
-        if self.mirrored {
+        if self.mirrored && ZONES == 1 {
             out.resize(NET_BYTES_PADDED, 0);
             out[NET_BYTES_PADDED - 1] = 1;
         }
         out
     }
 
-    /// 7 when the view with its own king on `king` is flipped left to right, else 0. Xor it to a `feature_index`.
+    /// How `side` sees the board with its king on `king`; xor it to a `feature_index`. 7 if the view is flipped left to
+    /// right, plus STRIDE times the king's zone, all seen from the own side: a1/b1, c1/d1, second rank, further up.
     #[inline(always)]
-    pub fn mirror(&self, king: u8) -> u16 {
-        if self.mirrored && king & 4 != 0 { 7 } else { 0 }
+    pub fn view(&self, side: Color, king: u8) -> u16 {
+        let flip = if self.mirrored && king & 4 != 0 { 7 } else { 0 };
+        if ZONES == 1 {
+            return flip;
+        }
+        let king = if side == Color::White { king } else { king ^ 56 } ^ flip as u8;
+        let zone = if king < 8 { king / 2 } else if king < 16 { 2 } else { 3 };
+        zone as u16 * STRIDE as u16 + flip
     }
 
     /// Accumulator for one perspective computed from scratch.
     pub fn refresh(&self, board: &crate::board::Board, perspective: Color) -> Accumulator {
         let mut acc = self.feature_bias;
-        let flip = self.mirror(board.king_square(perspective)) as usize;
+        let view = self.view(perspective, board.king_square(perspective)) as usize;
         let mut occ = board.occupied();
         while occ.is_not_empty() {
             let sq = occ.pop_lsb();
             let piece = board.piece_at(sq).expect("occupied square has a piece");
-            let row = &self.feature_weights[feature_index(perspective, piece, sq) ^ flip];
+            let row = &self.feature_weights[feature_index(perspective, piece, sq) ^ view];
             for (a, w) in acc.vals.iter_mut().zip(row.vals) {
                 *a = a.wrapping_add(w);
             }
@@ -230,7 +244,7 @@ pub(crate) mod tests {
         let mut r = |m: i64| (rng.next_u64() % (2 * m as u64 + 1)) as i64 - m;
         let mut bytes = Vec::with_capacity(NET_BYTES);
         let mut push = |v: i64| bytes.extend_from_slice(&(v as i16).to_le_bytes());
-        for _ in 0..INPUTS * HIDDEN {
+        for _ in 0..ZONES * INPUTS * HIDDEN {
             push(r(120));
         }
         for _ in 0..HIDDEN {
@@ -255,14 +269,21 @@ pub(crate) mod tests {
         let stm = board.side_to_move;
         let mut sum: i64 = 0;
         for (k, persp) in [stm, !stm].into_iter().enumerate() {
-            // Files counted from the king's side of the board, written out independently of `Network::mirror`.
+            // Files counted from the king's side of the board and the king's zone, written out independently of `Network::view`.
             let king = (0..64u8).find(|&sq| board.piece_at(sq) == Some(Piece::new(persp, PieceType::King))).unwrap();
             let seen = |sq: u8| if net.mirrored && king % 8 >= 4 { sq / 8 * 8 + 7 - sq % 8 } else { sq };
+            let rank = if persp == Color::White { king / 8 } else { 7 - king / 8 };
+            let set = match (ZONES, rank, seen(king) % 8) {
+                (1, ..) | (_, 0, 0 | 1) => 0,
+                (_, 0, _) => 1,
+                (_, 1, _) => 2,
+                _ => 3,
+            };
             for h in 0..HIDDEN {
                 let mut a = net.feature_bias.vals[h] as i64;
                 for sq in 0..64u8 {
                     if let Some(p) = board.piece_at(sq) {
-                        a += net.feature_weights[feature_index(persp, p, seen(sq))].vals[h] as i64;
+                        a += net.feature_weights[STRIDE * set + feature_index(persp, p, seen(sq))].vals[h] as i64;
                     }
                 }
                 let c = a.clamp(0, QA as i64);
@@ -296,9 +317,13 @@ pub(crate) mod tests {
         assert_eq!(Network::from_bytes(&padded).unwrap().to_bytes(), bytes);
         assert!(Network::from_bytes(&bytes[..bytes.len() - 2]).is_err());
         *padded.last_mut().unwrap() = 1;
-        let mirrored = Network::from_bytes(&padded).unwrap();
-        assert!(mirrored.mirrored && !net.mirrored);
-        assert_eq!(mirrored.to_bytes(), padded);
+        if ZONES == 1 {
+            let mirrored = Network::from_bytes(&padded).unwrap();
+            assert!(mirrored.mirrored && !net.mirrored);
+            assert_eq!(mirrored.to_bytes(), padded);
+        } else {
+            assert!(Network::from_bytes(&padded).is_err(), "nets with zones need no mark");
+        }
         *padded.last_mut().unwrap() = 2;
         assert!(Network::from_bytes(&padded).is_err(), "marked as another shape");
         padded[NET_BYTES..].copy_from_slice(&[1; NET_BYTES_PADDED - NET_BYTES]);
@@ -340,6 +365,6 @@ pub(crate) mod tests {
         let a = Board::from_fen("r4rk1/1pp2ppp/p1n5/3q4/8/2P2N2/PP3PPP/R2Q1RK1 w - - 0 1").unwrap();
         let b = Board::from_fen("1kr4r/ppp2pp1/5n1p/4q3/8/2N2P2/PPP3PP/1KR1Q2R w - - 0 1").unwrap();
         assert_eq!(net.evaluate_from_scratch(&a), net.evaluate_from_scratch(&b));
-        assert_ne!(plain.evaluate_from_scratch(&a), plain.evaluate_from_scratch(&b));
+        assert_eq!(ZONES > 1, plain.evaluate_from_scratch(&a) == plain.evaluate_from_scratch(&b), "nets with zones are always mirrored");
     }
 }

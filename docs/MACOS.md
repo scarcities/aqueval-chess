@@ -21,7 +21,7 @@ git clone https://github.com/scarcities/aqueval-chess
 cd aqueval-chess
 ```
 
-The net `nets/aqueval-gen5-adadccc9.nnue` is part of the repository and is embedded at build time.
+The net `nets/aqueval-gen6-9b8bae7f.nnue` is part of the repository and is embedded at build time.
 
 ## 3. Run the tests
 
@@ -39,13 +39,13 @@ cargo build --release
 ./target/release/aqueval bench
 ```
 
-The line `Nodes searched  : …` must show exactly the bench signature in `tests/bench_regression.rs` (259052 with the gen-5 net). Nodes/second will differ
+The line `Nodes searched  : …` must show exactly the bench signature in `tests/bench_regression.rs` (230768 with the gen-6 net). Nodes/second will differ
 from the Linux machine; the node count must not.
 
 ## If the bench differs
 
 - Check that you are on the commit you expect (`git log -1`) and that CHANGELOG.md names
-  `aqueval-gen5-adadccc9.nnue` as the current net.
+  `aqueval-gen6-9b8bae7f.nnue` as the current net.
 - Run the tests: if they show the NEON kernel differing from the scalar one, report that.
 - Otherwise something platform-dependent reached the search. It should not: the search
   uses no floating point (late move reductions come from a fixed integer table,

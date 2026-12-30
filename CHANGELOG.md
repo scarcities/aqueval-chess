@@ -6,6 +6,14 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### gen-6 net, four king zones (bench 259052 → 230768)
+- New default net `nets/aqueval-gen6-9b8bae7f.nnue`, (4x768 → 768)x2 → 1. The own king's square now picks one of four sets of feature weights: a1/b1, c1/d1, second rank, further up, all seen after mirroring (`Network::view`). A knight on f5 can be worth something else depending on where the king stands.
+- Trained from the gen-5 net: a shared part that starts as gen-5 plus a part per zone that starts at zero, 8 epochs on 1,253 M positions, all from aqueval chess's own play. An earlier try with zones on 222 M positions had overfitted.
+- A king that changes its zone rebuilds its own view from the last one of the same kind. The first version did so again for every line below the king's move, 0.14 times per node; now it is done once and undone down to the king's move, so all lines start from there. Time per node 0.93 of the first version and 1.06 of the previous build, in searches as short as in a game at 8+0.08. The engine still plays nets without zones when built with one.
+- At 25,000 nodes per move against the gen-5 net: +34.9 ± 6.8 Elo, 5,000 games.
+- The first, slower version was stopped undecided against main 99aa9fd at 8+0.08 [0, 10]: +4.5 ± 4.6 Elo, 7,040 games.
+- SPRT of this version, 8+0.08 [0, 10], 16 MB, vs main 99aa9fd: +26.1 ± 13.1 Elo (nElo +44.9 ± 22.4), H1 after 922 games (2026-12-30), no time losses. A test this short tends to overstate the gain; together with the first version's games about +15 is more likely. Not yet confirmed at 20+0.2.
+
 ### Large memory pages on Linux (bench 259052, same search)
 - Hash, net, correction and continuation history and the eval cache ask Linux for 2 MB pages (`src/pages.rs`). The search jumps around in these tables all the time, and with 4 KB pages many of the reads miss the CPU's address cache as well. If the system refuses, nothing changes. Windows and macOS are untouched.
 - Time per node, same search tree: 0.963 of main 0017658 on the reference machine, where the system hands out large pages without being asked; 0.92 at 16 MB and 0.87 at 256 MB hash on a cloud machine that only gives them on request, as many distributions do.

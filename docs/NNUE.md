@@ -1,7 +1,7 @@
 # NNUE — Phase 3
 
-Status (2026-12-28): the engine has played with its own nets since 2026-10-26, today with a
-768-wide one (gen-5); CHANGELOG.md lists every net and its test. The handcrafted eval (HCE)
+Status (2026-12-30): the engine has played with its own nets since 2026-10-26, today with a
+768-wide one with four king zones (gen-6); CHANGELOG.md lists every net and its test. The handcrafted eval (HCE)
 the first nets were compared with was removed on 2026-12-26. Everything here is aqueval chess's own code; outside sources were only read
 for concepts and for bullet's documented file layout (see "Sources").
 
@@ -46,6 +46,11 @@ image. Such a net is as large as a plain one; the last byte of its padding is 1,
 reads the shape off that byte, so it plays both. A king crossing between files d and e rebuilds its
 own view.
 
+King zones: a net can have four sets of feature weights instead of one. The own king's square, seen from
+its own side after mirroring, picks the set: a1/b1, c1/d1, second rank, further up. The inputs of such a
+net are always mirrored. A king that changes its zone rebuilds its own view from the last one of the same
+kind, which differs by a few pieces only (`Network::view`, `NnueState::rebuild`).
+
 Without mirroring this is the "Chess768" layout bullet uses with side-to-move-relative data.
 
 ### Quantised inference
@@ -78,7 +83,7 @@ No header. Little-endian i16, in this order, then zero padding to a multiple of 
 last byte is 1 in a net with mirrored inputs; anything else there and the engine rejects the file):
 
 ```
-feature weights  768 × 256   feature-major: weight[f * 256 + h]
+feature weights  768 × 256   feature-major: weight[f * 256 + h]; with king zones four such sets, one after the other
 feature bias     256
 output weights   512         side to move's 256, then the other side's 256
 output bias      1
@@ -89,7 +94,7 @@ sizes and rejects anything else.
 
 **Other widths (from 2026-11-08).** The same layout works for any hidden width H that is a
 multiple of 16 up to 1024 (size 2 × (771·H + 1), padded to 64). build.rs reads H off the size of
-the net it embeds and writes it to `nnue_hidden.rs`, so `EVALFILE=<512-wide net> cargo build`
+the net it embeds and writes it to `nnue_shape.rs` (with king zones the size is 2 × (3075·H + 1)), so `EVALFILE=<512-wide net> cargo build`
 needs no code change; the `EvalFile` option at run time still only loads nets of the built width.
 The trainer takes `--hidden H`, stores H in its checkpoints, and `eval` reads it off the file.
 Checked with a 512-wide net trained for two epochs on 2 M gen-1 positions: engine and trainer
@@ -127,8 +132,8 @@ position must give the same eval. If the start position is far off, the stm/ntm 
   fails, the next `go`, `bench` or `eval` ends the engine with an error (exit code 1) unless a
   net has been loaded since.
 - Nets live in `nets/` as `aqueval-gen<N>-<first 8 hex of sha256>.nnue`; CHANGELOG.md says
-  which net each build embeds. At ~400 KB a net is a normal commit; once nets grow past a
-  few MB they go to GitHub Releases or Git LFS instead.
+  which net each build embeds. At up to ~5 MB a net is a normal commit; once nets grow past
+  that they go to GitHub Releases or Git LFS instead.
 - UCI: `EvalFile` (default `<embedded>`). `eval` prints the net's eval of the current position
   and the one the search uses, which is damped with few pieces on the board.
 - Tests: the NNUE unit tests check the

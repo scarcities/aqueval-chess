@@ -5,14 +5,15 @@
 //! walking up from the deepest entry that is already computed. Nodes that are pruned
 //! before their static eval never pay for an update.
 //!
-//! With a mirrored net, a king crossing between files d and e flips its own side's view
-//! (`Network::mirror`) and every feature of that view changes. The view is then rebuilt from the
-//! last one with the king on the same half, which differs by a few pieces only.
+//! With a mirrored net, a king crossing between files d and e flips its own side's view, and with king
+//! zones it can move to another set of weights (`Network::view`): every feature of that view changes. The
+//! view is then rebuilt from the last one of the same kind, which differs by a few pieces only, and undone move
+//! by move down to the king's move, so that every other line below that move starts from there.
 
 use std::sync::Arc;
 
 use super::simd::{has_avx2, update};
-use super::{feature_index, Accumulator, Network};
+use super::{feature_index, Accumulator, Network, STRIDE, ZONES};
 use crate::board::Board;
 use crate::movegen::types::Move;
 use crate::types::{Bitboard, Color, Piece, PieceType};
@@ -21,7 +22,7 @@ use crate::types::{Bitboard, Color, Piece, PieceType};
 /// only makes captures (at most 30 on a board).
 const STACK_SIZE: usize = 256;
 
-/// Feature changes of one move, as indices for [White's view, Black's view], not mirrored.
+/// Feature changes of one move, as plain `feature_index`es for [White's view, Black's view].
 #[derive(Clone, Copy, Default)]
 struct Delta {
     adds: [[u16; 2]; 2],
@@ -41,6 +42,11 @@ impl Delta {
         self.n_subs += 1;
     }
 
+    /// The changes that take the move back.
+    fn undone(&self) -> Self {
+        Self { adds: self.subs, subs: self.adds, n_adds: self.n_subs, n_subs: self.n_adds }
+    }
+
     fn indices(piece: Piece, sq: u8) -> [u16; 2] {
         [Color::White, Color::Black].map(|c| feature_index(c, piece, sq) as u16)
     }
@@ -48,14 +54,30 @@ impl Delta {
 
 #[derive(Clone, Copy)]
 struct Entry {
-    /// Indexed by colour (White, Black), not by side to move; so is `flip`.
+    /// Indexed by colour (White, Black), not by side to move; so is `view`.
     acc: [Accumulator; 2],
     /// Changes from the previous entry to this one.
     delta: Delta,
-    /// `Network::mirror` of each colour's king.
-    flip: [u16; 2],
-    /// Both views are up to date.
-    computed: bool,
+    /// `Network::view` of each colour.
+    view: [u16; 2],
+    /// Which views are up to date.
+    computed: [bool; 2],
+}
+
+impl Network {
+    /// dst = src with the changes `d`, for the view of colour `c`.
+    #[inline(always)]
+    fn step(&self, dst: &mut Accumulator, src: &Accumulator, d: &Delta, c: usize, view: u16, avx2: bool) {
+        let add = |k: usize| &self.feature_weights[(d.adds[k][c] ^ view) as usize];
+        let sub = |k: usize| &self.feature_weights[(d.subs[k][c] ^ view) as usize];
+        match (d.n_adds, d.n_subs) {
+            (1, 1) => update(avx2, dst, src, [add(0)], [sub(0)]),
+            (1, 2) => update(avx2, dst, src, [add(0)], [sub(0), sub(1)]),
+            (2, 1) => update(avx2, dst, src, [add(0), add(1)], [sub(0)]),
+            (2, 2) => update(avx2, dst, src, [add(0), add(1)], [sub(0), sub(1)]),
+            _ => unreachable!("a move adds 1-2 and removes 1-2 features"),
+        }
+    }
 }
 
 /// One view's accumulator for the pieces `pieces[colour][type]`.
@@ -68,8 +90,8 @@ struct Cached {
 pub struct NnueState {
     net: Arc<Network>,
     stack: Vec<Entry>,
-    /// Last rebuilt accumulators: [colour][view mirrored].
-    cache: [[Cached; 2]; 2],
+    /// Last rebuilt accumulators: [colour][2 · king zone + 1 if flipped].
+    cache: [Vec<Cached>; 2],
     top: usize,
     avx2: bool,
 }
@@ -77,9 +99,9 @@ pub struct NnueState {
 impl NnueState {
     /// Allocates the stack once (per search) and computes the root accumulators.
     pub fn new(net: Arc<Network>, board: &Board) -> Self {
-        let empty = Entry { acc: [Accumulator::ZERO; 2], delta: Delta::default(), flip: [0; 2], computed: false };
+        let empty = Entry { acc: [Accumulator::ZERO; 2], delta: Delta::default(), view: [0; 2], computed: [false; 2] };
         let none = Cached { acc: net.feature_bias, pieces: [[Bitboard::EMPTY; 6]; 2] };
-        let cache = [[none.clone(), none.clone()], [none.clone(), none]];
+        let cache = [vec![none.clone(); 2 * ZONES], vec![none; 2 * ZONES]];
         let mut state = Self { net, stack: vec![empty; STACK_SIZE], cache, top: 0, avx2: has_avx2() };
         state.reset(board);
         state
@@ -90,8 +112,8 @@ impl NnueState {
         self.top = 0;
         let root = &mut self.stack[0];
         root.acc = Color::ALL.map(|c| self.net.refresh(board, c));
-        root.flip = Color::ALL.map(|c| self.net.mirror(board.king_square(c)));
-        root.computed = true;
+        root.view = Color::ALL.map(|c| self.net.view(c, board.king_square(c)));
+        root.computed = [true; 2];
     }
 
     /// Records `m`, about to be made on `board` (call before `make_move`).
@@ -125,16 +147,16 @@ impl NnueState {
                 delta.sub(captured, to);
             }
         }
-        let mut flip = self.stack[self.top].flip;
+        let mut view = self.stack[self.top].view;
         if piece.piece_type == PieceType::King {
-            flip[us.index()] = self.net.mirror(to);
+            view[us.index()] = self.net.view(us, to);
         }
         self.top += 1;
         debug_assert!(self.top < STACK_SIZE, "NNUE stack overflow");
         let e = &mut self.stack[self.top];
         e.delta = delta;
-        e.flip = flip;
-        e.computed = false;
+        e.view = view;
+        e.computed = [false; 2];
     }
 
     /// Drops the entry of the move just unmade (call after `unmake_move`).
@@ -152,55 +174,42 @@ impl NnueState {
         self.net.output(&e.acc[stm], &e.acc[stm ^ 1], self.avx2)
     }
 
-    /// Computes every entry above the deepest computed one, up to the top (the position `board`). A view that was
-    /// flipped on the way is only computed for the top entry, from the cache.
+    /// Brings both views of the top entry (the position `board`) up to date.
     fn catch_up(&mut self, board: &Board) {
-        let flip = self.stack[self.top].flip;
-        let mut flipped = [false; 2];
-        let mut first = self.top;
-        while !self.stack[first].computed {
-            first -= 1;
-            for c in 0..2 {
-                flipped[c] |= self.stack[first].flip[c] != flip[c];
-            }
-        }
-        for i in first + 1..=self.top {
-            let (below, above) = self.stack.split_at_mut(i);
-            let (prev, cur) = (&below[i - 1], &mut above[0]);
-            let d = cur.delta;
-            let w = &self.net.feature_weights;
-            for c in 0..2 {
-                if flipped[c] {
-                    continue;
-                }
-                let add = |k: usize| &w[(d.adds[k][c] ^ flip[c]) as usize];
-                let sub = |k: usize| &w[(d.subs[k][c] ^ flip[c]) as usize];
-                let (dst, src) = (&mut cur.acc[c], &prev.acc[c]);
-                match (d.n_adds, d.n_subs) {
-                    (1, 1) => update(self.avx2, dst, src, [add(0)], [sub(0)]),
-                    (1, 2) => update(self.avx2, dst, src, [add(0)], [sub(0), sub(1)]),
-                    (2, 2) => update(self.avx2, dst, src, [add(0), add(1)], [sub(0), sub(1)]),
-                    _ => unreachable!("a move adds 1-2 and removes 1-2 features"),
-                }
-            }
-            cur.computed = flipped == [false; 2];
-        }
         for color in Color::ALL {
-            if flipped[color.index()] {
-                self.rebuild(board, color, flip[color.index()]);
+            let c = color.index();
+            let view = self.stack[self.top].view[c];
+            let mut from = self.top;
+            while !self.stack[from].computed[c] && self.stack[from].view[c] == view {
+                from -= 1; // the bottom entry is always computed
+            }
+            if self.stack[from].view[c] == view {
+                for i in from + 1..=self.top {
+                    let (below, above) = self.stack.split_at_mut(i);
+                    self.net.step(&mut above[0].acc[c], &below[i - 1].acc[c], &above[0].delta, c, view, self.avx2);
+                    above[0].computed[c] = true;
+                }
+            } else {
+                // The king's move led to entry from + 1.
+                self.rebuild(board, color, view);
+                for i in (from + 2..=self.top).rev() {
+                    let (below, above) = self.stack.split_at_mut(i);
+                    self.net.step(&mut below[i - 1].acc[c], &above[0].acc[c], &above[0].delta.undone(), c, view, self.avx2);
+                    below[i - 1].computed[c] = true;
+                }
             }
         }
     }
 
-    /// Computes the top entry's accumulator for `color` from the cached one with the same `flip`.
+    /// Computes the top entry's accumulator for `color` from the cached one of the same `view`.
     #[cold]
-    fn rebuild(&mut self, board: &Board, color: Color, flip: u16) {
-        let Cached { acc, pieces } = &mut self.cache[color.index()][(flip != 0) as usize];
+    fn rebuild(&mut self, board: &Board, color: Color, view: u16) {
+        let Cached { acc, pieces } = &mut self.cache[color.index()][view as usize / STRIDE * 2 + view as usize % 2];
         for side in Color::ALL {
             for pt in PieceType::ALL {
                 let old = &mut pieces[side.index()][pt.index()];
                 let now = board.pieces[pt.index()] & board.colors[side.index()];
-                let row = |sq| &self.net.feature_weights[feature_index(color, Piece::new(side, pt), sq) ^ flip as usize].vals;
+                let row = |sq| &self.net.feature_weights[feature_index(color, Piece::new(side, pt), sq) ^ view as usize].vals;
                 for sq in now & !*old {
                     acc.vals.iter_mut().zip(row(sq)).for_each(|(a, w)| *a = a.wrapping_add(*w));
                 }
@@ -212,7 +221,7 @@ impl NnueState {
         }
         let top = &mut self.stack[self.top];
         top.acc[color.index()] = *acc;
-        top.computed = true;
+        top.computed[color.index()] = true;
     }
 }
 

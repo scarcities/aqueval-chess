@@ -24,6 +24,13 @@ use crate::search::tt::{Bound, TranspositionTable, TtEntry};
 /// a changing best move gets more time (up to the hard limit), a settled one less.
 const STABILITY_PCT: [u32; 5] = [250, 120, 90, 80, 75];
 
+/// Soft limit in percent when the score is `best` now, was `last` after our previous move and `older` three
+/// iterations ago (centipawns): trouble deserves more time, a rising score needs less.
+fn falling_pct(best: i32, last: Option<i32>, older: Option<i32>) -> u32 {
+    let fall = |then: Option<i32>| then.map_or(0, |s| s - best);
+    (100 + 2 * (fall(last) + fall(older)) / 3).clamp(70, 170) as u32
+}
+
 pub const MATE_SCORE: i32 = 30000;
 pub const MATE_THRESHOLD: i32 = 25000;
 
@@ -224,6 +231,8 @@ pub(crate) struct Heuristics {
     excluded: [Move; MAX_PLY],
     /// Nodes that failed high at each ply since its grandparent was entered.
     cut_count: [u32; MAX_PLY],
+    /// Score of the previous `go` of this game.
+    last_score: Option<i32>,
 }
 
 /// Squares attacked by the pawns of `by`.
@@ -255,6 +264,7 @@ impl Heuristics {
             null_at: [false; MAX_PLY],
             excluded: [Move::NULL; MAX_PLY],
             cut_count: [0; MAX_PLY],
+            last_score: None,
         })
     }
 
@@ -1314,6 +1324,8 @@ fn iterate(
     let mut stable = 0usize;
     // Nodes this thread spent on each root move, [from · 64 + to].
     let mut root_nodes = vec![0u64; 4096];
+    // Scores of the finished iterations.
+    let mut scores = Vec::new();
     let slot = |m: Move| m.from_sq() as usize * 64 + m.to_sq() as usize;
 
     let max_depth = limits.depth.unwrap_or(64);
@@ -1419,6 +1431,7 @@ fn iterate(
         best_move = depth_best_move;
         best_score = depth_best_score;
         completed_depth = current_depth;
+        scores.push(best_score);
 
         report(info_callback, current_depth, best_score, best_move, &stats, board, tt);
 
@@ -1443,7 +1456,8 @@ fn iterate(
             // nodes, more when the other moves took them (200 % at a share of 0, 50 % at 100).
             let soft = if current_depth >= 6 {
                 let share = (100 * root_nodes[slot(best_move)] / stats.nodes.max(1)).min(100) as u32;
-                soft * STABILITY_PCT[stable] / 100 * (200 - 3 * share / 2) / 100
+                let falling = falling_pct(best_score, heur.last_score, scores.iter().rev().nth(3).copied());
+                soft * STABILITY_PCT[stable] / 100 * (200 - 3 * share / 2) / 100 * falling / 100
             } else {
                 soft
             };
@@ -1453,6 +1467,8 @@ fn iterate(
             }
         }
     }
+
+    heur.last_score = Some(best_score);
 
     // On infinite, or while still pondering, wait until stop_flag is signaled before finishing
     while must_wait(limits) && !stop_flag.load(Ordering::Relaxed) {
@@ -1485,6 +1501,14 @@ fn tt_reply(board: &mut Board, best: Move, tt: &TranspositionTable) -> Move {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn falling_scores_get_more_time() {
+        assert_eq!(falling_pct(30, None, None), 100);
+        assert_eq!(falling_pct(0, Some(30), Some(15)), 130);
+        assert_eq!(falling_pct(30, Some(15), Some(30)), 90);
+        assert_eq!([falling_pct(-MATE_SCORE, Some(0), None), falling_pct(MATE_SCORE, Some(0), Some(0))], [170, 70]);
+    }
 
     /// With fixed heuristics the staged picker yields exactly the legal moves sorted by
     /// `order_key` (TT move first, ties by the move), each once: random positions, random

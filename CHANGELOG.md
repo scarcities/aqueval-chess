@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### More time for a falling score (bench 230768, same search)
+- From depth 6 on the soft limit now also depends on the score: compared with the score after the previous move and with that of three iterations ago, a drop gives up to 170 % of the time and a rise down to 70 % (`falling_pct`). Both sides of the test used the same share of their clock.
+- SPRT 8+0.08 [0, 10], 16 MB, vs 426a094: +5.8 ± 4.7 Elo (nElo +11.0 ± 8.8), H1 after 5,996 games, no losses on time in either engine. The test was paused once after 2,898 games and went on with the same binaries.
+
 ### Tables loaded ahead of time (bench 230768, same search)
 - The search used to ask for the child's hash table line only after making the move, just before it was needed. Now it asks for that line and for the eval cache slot before the move is made and before the last pruning check, from a hash that leaves out castling and en passant (`Board::key_after`).
 - The correction entries of a position and the hash line of the null move are asked for while the net computes the eval.

@@ -26,6 +26,17 @@ pub const CASTLING_RIGHTS_MASK: [u8; 64] = {
 };
 
 impl Board {
+    /// Hash of the position after `m`, except that castling and en passant are left out: good enough to
+    /// start loading tables before the move is made.
+    #[inline(always)]
+    pub fn key_after(&self, m: Move) -> u64 {
+        let (from, to) = (m.from_sq(), m.to_sq());
+        let piece = self.piece_at[from as usize].expect("moving piece must exist on board");
+        let placed = m.promotion_piece().unwrap_or(piece.piece_type);
+        let captured = self.piece_at[to as usize].map_or(0, |c| piece_key(c.color, c.piece_type, to));
+        self.zobrist_hash ^ side_key() ^ piece_key(piece.color, piece.piece_type, from) ^ piece_key(piece.color, placed, to) ^ captured
+    }
+
     pub fn make_move(&mut self, m: Move) -> UndoState {
         let us = self.side_to_move;
         let them = !us;
@@ -245,6 +256,29 @@ impl Board {
 #[cfg(test)]
 mod null_move_tests {
     use crate::board::Board;
+
+    /// Along random games, `key_after` is the real hash unless castling rights or en passant are involved.
+    #[test]
+    fn key_after_matches_the_hash() {
+        let mut rng = crate::board::zobrist::SplitMix64::new(0x4B45_5901);
+        let (mut b, mut equal) = (Board::startpos(), 0);
+        for _ in 0..4000 {
+            let mut moves = crate::movegen::types::MoveList::new();
+            b.generate_legal_moves(&mut moves);
+            if moves.is_empty() || b.halfmove_clock() >= 100 {
+                b = Board::startpos();
+                continue;
+            }
+            let m = moves.as_slice()[(rng.next_u64() % moves.len() as u64) as usize];
+            let (key, rights, ep) = (b.key_after(m), b.castling_rights(), b.ep_square());
+            b.make_move(m);
+            if rights == b.castling_rights() && ep.is_none() && b.ep_square().is_none() {
+                assert_eq!(key, b.zobrist_hash(), "{}", b.to_fen());
+                equal += 1;
+            }
+        }
+        assert!(equal > 3000, "{equal}");
+    }
 
     #[test]
     fn test_null_move_roundtrip() {

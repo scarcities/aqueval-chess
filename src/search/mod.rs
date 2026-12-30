@@ -402,6 +402,12 @@ impl Heuristics {
         }
     }
 
+    fn prefetch_slots(&self, slots: &CorrSlots) {
+        for i in slots.iter() {
+            crate::nnue::simd::prefetch(self.corr.as_ptr().wrapping_add(i));
+        }
+    }
+
     fn correction(&self, slots: &CorrSlots) -> i32 {
         let sum: i32 = slots.iter().map(|i| self.corr[i]).sum();
         sum.clamp(-CORR_MAX, CORR_MAX) / CORR_GRAIN
@@ -705,9 +711,14 @@ fn alpha_beta(
     let prunable = beta - alpha == 1 && ply > 0 && !in_check;
     // In the PV now or in an earlier search: such nodes are pruned and reduced less.
     let tt_pv = beta - alpha > 1 || tt_entry.is_some_and(|e| e.pv);
-    let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
-    // Computed once: neither the position nor the moves before it change until the update below.
+    // Computed once: neither the position nor the moves before it change until the update below. The
+    // entries load while the net is at work.
     let corr = if in_check { CorrSlots::default() } else { ctx.heur.corr_slots(board, ply) };
+    ctx.heur.prefetch_slots(&corr);
+    if prunable && depth >= 3 {
+        ctx.tt.prefetch(key ^ crate::board::zobrist::side_key()); // the null move's
+    }
+    let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
     let static_eval = raw_eval.map_or(NO_EVAL, |e| e + ctx.heur.correction(&corr));
     ctx.heur.eval_at[ply] = static_eval;
     // "Improving": static eval is higher than at our previous turn (two plies back, or four
@@ -830,11 +841,13 @@ fn alpha_beta(
                 continue;
             }
         }
+        let child = board.key_after(m);
+        ctx.tt.prefetch(child);
+        ctx.eval.prefetch(child);
         let hangs = depth >= 3 && i >= 3 && quiet && !in_check && !see_ge(board, m, 0);
         ctx.heur.record(board, ply, m);
         ctx.heur.prefetch_corr(ply);
         let undo = ctx.eval.make_move(board, m);
-        ctx.tt.prefetch(board.zobrist_hash());
         // Late move reductions: quiet, non-checking moves late in the list get a shallower
         // null-window search (log formula, one ply less at PV nodes, one more at cut nodes).
         let mut reduction = 0;
@@ -1058,9 +1071,11 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
     let mut best_score = -MATE_SCORE + ply as i32;
     let mut equal_trade = i32::MAX; // what a capture that wins nothing might still reach
     let tt_pv = beta - alpha > 1 || tt_entry.is_some_and(|e| e.pv);
+    let corr = if in_check { CorrSlots::default() } else { ctx.heur.corr_slots(board, ply) };
+    ctx.heur.prefetch_slots(&corr);
     let raw_eval = if in_check { None } else { Some(raw_eval(board, tt_entry, ctx)) };
     if let Some(raw) = raw_eval {
-        let stand_pat = raw + ctx.heur.correction(&ctx.heur.corr_slots(board, ply));
+        let stand_pat = raw + ctx.heur.correction(&corr);
         if stand_pat >= beta {
             return beta + (stand_pat - beta) / 2; // the eval alone does not prove its full lead
         }
@@ -1111,10 +1126,12 @@ fn quiescence(board: &mut Board, ply: usize, mut alpha: i32, beta: i32, ctx: &mu
             best_score = best_score.max(equal_trade);
             continue;
         }
+        let child = board.key_after(m);
+        ctx.tt.prefetch(child);
+        ctx.eval.prefetch(child);
         ctx.heur.record(board, ply, m); // for the correction history
         ctx.heur.prefetch_corr(ply);
         let undo = ctx.eval.make_move(board, m);
-        ctx.tt.prefetch(board.zobrist_hash());
         let score = -quiescence(board, ply + 1, -beta, -alpha, ctx);
         ctx.eval.unmake_move(board, m, &undo);
 

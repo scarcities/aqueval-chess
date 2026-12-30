@@ -28,6 +28,12 @@ impl Evaluator {
         board.make_move(m)
     }
 
+    /// Starts loading the slot of `key` in the eval cache.
+    #[inline(always)]
+    pub fn prefetch(&self, key: u64) {
+        crate::nnue::simd::prefetch(self.cache.as_ptr().wrapping_add(key as usize & (CACHE - 1)));
+    }
+
     #[inline(always)]
     pub fn unmake_move(&mut self, board: &mut Board, m: Move, undo: &UndoState) {
         board.unmake_move(m, undo);

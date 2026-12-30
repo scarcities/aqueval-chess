@@ -6,6 +6,12 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Tables loaded ahead of time (bench 230768, same search)
+- The search used to ask for the child's hash table line only after making the move, just before it was needed. Now it asks for that line and for the eval cache slot before the move is made and before the last pruning check, from a hash that leaves out castling and en passant (`Board::key_after`).
+- The correction entries of a position and the hash line of the null move are asked for while the net computes the eval.
+- Time per node, same search tree, in searches of 120,000 nodes from game positions: 0.97 of main 171cef3 on the quiet reference machine, 0.91 with every core busy, when memory answers slower. Loading the net's weight rows ahead of time as well changed nothing.
+- SPRT 8+0.08 vs main 171cef3, non-regression bounds [-8, 0]: H1 after 1,800 games, +11.4 ± 8.6 Elo, no losses on time in either engine.
+
 ### gen-6 net, four king zones (bench 259052 → 230768)
 - New default net `nets/aqueval-gen6-9b8bae7f.nnue`, (4x768 → 768)x2 → 1. The own king's square now picks one of four sets of feature weights: a1/b1, c1/d1, second rank, further up, all seen after mirroring (`Network::view`). A knight on f5 can be worth something else depending on where the king stands.
 - Trained from the gen-5 net: a shared part that starts as gen-5 plus a part per zone that starts at zero, 8 epochs on 1,253 M positions, all from aqueval chess's own play. An earlier try with zones on 222 M positions had overfitted.

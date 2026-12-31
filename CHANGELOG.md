@@ -9,16 +9,17 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 ### No reverse futility pruning in singular searches (bench 230768 → 191337)
 - A singular search asks whether the other moves come close to the best one. Reverse futility pruning could answer with the static eval of the whole position, which includes the move that is left out. Such searches now go on to the moves.
 - SPRT 8+0.08 [0, 10], 16 MB, vs main cde7e9d: +7.7 ± 5.9 Elo (nElo +14.5 ± 11.0), H1 after 3,818 games (2026-12-31), no losses on time in either engine. The same change on an older main had stayed undecided at +2.8 ± 3.0 Elo after 17,080 games, so the true gain is probably nearer to 4.
+- Confirmed at 20+0.2, 64 MB, together with the four entries below, against main 0017658: +44.7 ± 10.7 Elo in 1,220 games (2026-12-31), no losses on time. 2,000 games were planned; the match was ended early to free the machine.
 
 ### More time for a falling score (bench 230768, same search)
 - From depth 6 on the soft limit now also depends on the score: compared with the score after the previous move and with that of three iterations ago, a drop gives up to 170 % of the time and a rise down to 70 % (`falling_pct`). Both sides of the test used the same share of their clock.
-- SPRT 8+0.08 [0, 10], 16 MB, vs 426a094: +5.8 ± 4.7 Elo (nElo +11.0 ± 8.8), H1 after 5,996 games, no losses on time in either engine. The test was paused once after 2,898 games and went on with the same binaries.
+- SPRT 8+0.08 [0, 10], 16 MB, vs 426a094: +5.8 ± 4.7 Elo (nElo +11.0 ± 8.8), H1 after 5,996 games, no losses on time in either engine. The test was paused once after 2,898 games and went on with the same binaries. Confirmed at 20+0.2 together, see above.
 
 ### Tables loaded ahead of time (bench 230768, same search)
 - The search used to ask for the child's hash table line only after making the move, just before it was needed. Now it asks for that line and for the eval cache slot before the move is made and before the last pruning check, from a hash that leaves out castling and en passant (`Board::key_after`).
 - The correction entries of a position and the hash line of the null move are asked for while the net computes the eval.
 - Time per node, same search tree, in searches of 120,000 nodes from game positions: 0.97 of main 171cef3 on the quiet reference machine, 0.91 with every core busy, when memory answers slower. Loading the net's weight rows ahead of time as well changed nothing.
-- SPRT 8+0.08 vs main 171cef3, non-regression bounds [-8, 0]: H1 after 1,800 games, +11.4 ± 8.6 Elo, no losses on time in either engine.
+- SPRT 8+0.08 vs main 171cef3, non-regression bounds [-8, 0]: H1 after 1,800 games, +11.4 ± 8.6 Elo, no losses on time in either engine. Confirmed at 20+0.2 together, see above.
 
 ### gen-6 net, four king zones (bench 259052 → 230768)
 - New default net `nets/aqueval-gen6-9b8bae7f.nnue`, (4x768 → 768)x2 → 1. The own king's square now picks one of four sets of feature weights: a1/b1, c1/d1, second rank, further up, all seen after mirroring (`Network::view`). A knight on f5 can be worth something else depending on where the king stands.
@@ -26,12 +27,13 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 - A king that changes its zone rebuilds its own view from the last one of the same kind. The first version did so again for every line below the king's move, 0.14 times per node; now it is done once and undone down to the king's move, so all lines start from there. Time per node 0.93 of the first version and 1.06 of the previous build, in searches as short as in a game at 8+0.08. The engine still plays nets without zones when built with one.
 - At 25,000 nodes per move against the gen-5 net: +34.9 ± 6.8 Elo, 5,000 games.
 - The first, slower version was stopped undecided against main 99aa9fd at 8+0.08 [0, 10]: +4.5 ± 4.6 Elo, 7,040 games.
-- SPRT of this version, 8+0.08 [0, 10], 16 MB, vs main 99aa9fd: +26.1 ± 13.1 Elo (nElo +44.9 ± 22.4), H1 after 922 games (2026-12-30), no time losses. A test this short tends to overstate the gain; together with the first version's games about +15 is more likely. Not yet confirmed at 20+0.2.
+- SPRT of this version, 8+0.08 [0, 10], 16 MB, vs main 99aa9fd: +26.1 ± 13.1 Elo (nElo +44.9 ± 22.4), H1 after 922 games (2026-12-30), no time losses. A test this short tends to overstate the gain; together with the first version's games about +15 is more likely. Confirmed at 20+0.2 together, see above.
+- On a Mac at 20+0.2, 64 MB, this net and the tables loaded ahead of time against main 99aa9fd: +38.2 ± 8.4 Elo in 2,000 games (2026-12-31), no losses on time.
 
 ### Large memory pages on Linux (bench 259052, same search)
 - Hash, net, correction and continuation history and the eval cache ask Linux for 2 MB pages (`src/pages.rs`). The search jumps around in these tables all the time, and with 4 KB pages many of the reads miss the CPU's address cache as well. If the system refuses, nothing changes. Windows and macOS are untouched.
 - Time per node, same search tree: 0.963 of main 0017658 on the reference machine, where the system hands out large pages without being asked; 0.92 at 16 MB and 0.87 at 256 MB hash on a cloud machine that only gives them on request, as many distributions do.
-- SPRT 8+0.08 [-8, 0], 16 MB, vs main 0017658: +5.3 ± 6.5 Elo (nElo +9.6 ± 11.9), H1 after 3,292 games (2026-12-29). 52 games were lost on time (27 by the new version, 25 by main), nearly all in two spells of a few minutes in which another job had filled the machine's memory; without those pairs LLR 2.99, still H1. Not yet confirmed at 20+0.2.
+- SPRT 8+0.08 [-8, 0], 16 MB, vs main 0017658: +5.3 ± 6.5 Elo (nElo +9.6 ± 11.9), H1 after 3,292 games (2026-12-29). 52 games were lost on time (27 by the new version, 25 by main), nearly all in two spells of a few minutes in which another job had filled the machine's memory; without those pairs LLR 2.99, still H1. Confirmed at 20+0.2 together, see above.
 
 ### gen-5 net, mirrored inputs, twice the data (bench 228900 → 259052)
 - New default net `nets/aqueval-gen5-adadccc9.nnue`, (768 → 768)x2 → 1 as before, trained for 20 epochs on 912.8 M instead of 455.7 M positions, all from aqueval chess's own play. 97 M of them come from inside search trees instead of from the games. Validation loss on the same games 0.007784 → 0.007745.

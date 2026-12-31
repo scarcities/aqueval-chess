@@ -712,6 +712,15 @@ fn alpha_beta(
         }
     }
 
+    // Small ProbCut: a TT score 300 above beta from a search at most four plies shallower. This one would hardly
+    // end below beta. Before the net is asked and before a null move is searched for the same answer.
+    if beta - alpha == 1 && excluded == Move::NULL && board.halfmove_clock < 90 && beta.abs() < MATE_THRESHOLD {
+        let high = beta + 300;
+        if tt_entry.is_some_and(|e| e.bound != Bound::Upper && e.depth as usize + 4 >= depth && (high..MATE_THRESHOLD).contains(&(e.score as i32))) {
+            return high;
+        }
+    }
+
     // Internal iterative reduction: without a TT move this node was never searched (or its
     // move was useless), so search it one ply shallower. Not in a singular search.
     if tt_move == Move::NULL && excluded == Move::NULL && depth >= tp::IIR_DEPTH() as usize {
@@ -778,15 +787,6 @@ fn alpha_beta(
         }
         if score >= beta {
             return if score >= MATE_THRESHOLD { beta } else { score };
-        }
-    }
-
-    // Small ProbCut: a TT score 300 above beta from a search at most four plies shallower. This one would hardly
-    // end below beta.
-    if beta - alpha == 1 && excluded == Move::NULL && board.halfmove_clock < 90 && beta.abs() < MATE_THRESHOLD {
-        let high = beta + 300;
-        if tt_entry.is_some_and(|e| e.bound != Bound::Upper && e.depth as usize + 4 >= depth && (high..MATE_THRESHOLD).contains(&(e.score as i32))) {
-            return high;
         }
     }
 

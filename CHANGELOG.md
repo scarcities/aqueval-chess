@@ -6,6 +6,10 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Small ProbCut before the static eval (bench 241604 → 227745)
+- The cut by a hash score 300 above beta now comes right after the ordinary hash cut. It used to come after the net's eval, reverse futility pruning, razoring and the null move search, which cost time and often answered the same question with less evidence.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main 79e2139: +4.2 ± 3.2 Elo (nElo +7.5 ± 5.7), H1 after 14,130 games (2027-01-01), one loss on time. Not yet confirmed at 20+0.2.
+
 ### Small ProbCut (bench 191337 → 241604)
 - A null-window node now ends at once with beta + 300 when the hash table holds a score at least that high from a search at most four plies shallower. As with the ordinary hash cut, not within ten moves of the 50-move limit and never on mate scores.
 - One of twenty-four search ideas measured together at 80,000 nodes per move; picked early because it stood out.

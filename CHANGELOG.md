@@ -6,6 +6,11 @@ Every merged change, with bench signature and nps where relevant. Measured on th
 
 ## Unreleased
 
+### Small ProbCut (bench 191337 → 241604)
+- A null-window node now ends at once with beta + 300 when the hash table holds a score at least that high from a search at most four plies shallower. As with the ordinary hash cut, not within ten moves of the 50-move limit and never on mate scores.
+- One of twenty-four search ideas measured together at 80,000 nodes per move; picked early because it stood out.
+- SPRT 8+0.08 [0, 10], 16 MB, vs main 472c1c6: +8.8 ± 6.6 Elo (nElo +15.9 ± 11.9), H1 after 3,304 games (2026-12-31), no losses on time in either engine. Not yet confirmed at 20+0.2.
+
 ### No reverse futility pruning in singular searches (bench 230768 → 191337)
 - A singular search asks whether the other moves come close to the best one. Reverse futility pruning could answer with the static eval of the whole position, which includes the move that is left out. Such searches now go on to the moves.
 - SPRT 8+0.08 [0, 10], 16 MB, vs main cde7e9d: +7.7 ± 5.9 Elo (nElo +14.5 ± 11.0), H1 after 3,818 games (2026-12-31), no losses on time in either engine. The same change on an older main had stayed undecided at +2.8 ± 3.0 Elo after 17,080 games, so the true gain is probably nearer to 4.
